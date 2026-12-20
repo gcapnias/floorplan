@@ -463,6 +463,43 @@ test('VB6: a .vbg group links to its projects', () => {
   assert.ok(scan.edges.some((e) => e.from === 'All.vbg' && e.to === 'a/A.vbp' && e.via === 'project'));
 });
 
+test('VB6: a .vbg group links to its StartupProject too, once per project, and skips one that is not scanned', () => {
+  const main = (n) => `Attribute VB_Name = "${n}"\r\nPublic Sub Main()\r\nEnd Sub\r\n`;
+  const groupEdges = (scan) => scan.edges.filter((e) => e.from === 'All.vbg');
+
+  // the startup project is listed only under StartupProject=
+  const { scan, out } = scanOut({
+    'All.vbg': crlf(['VBGROUP 5.0', 'StartupProject=a\\A.vbp', 'Project=b\\B.vbp']),
+    'a/A.vbp': crlf(['Type=Exe', 'Module=M; M.bas']),
+    'b/B.vbp': crlf(['Type=Exe', 'Module=N; N.bas']),
+    'a/M.bas': main('M'),
+    'b/N.bas': main('N'),
+  });
+  assert.deepEqual(groupEdges(scan).map((e) => e.to).sort(), ['a/A.vbp', 'b/B.vbp']);
+  assert.ok(groupEdges(scan).every((e) => e.via === 'project'));
+
+  // the same project under both keys gives one edge (the scan merges repeats into a count, so none is left to count)
+  const both = scanOf({
+    'All.vbg': crlf(['VBGROUP 5.0', 'StartupProject=a\\A.vbp', 'Project=a\\A.vbp']),
+    'a/A.vbp': crlf(['Type=Exe', 'Module=M; M.bas']),
+    'a/M.bas': main('M'),
+  });
+  const dup = groupEdges(both).filter((e) => e.to === 'a/A.vbp');
+  assert.equal(dup.length, 1);
+  assert.equal(dup[0].count, undefined);
+
+  // a StartupProject= that names a file that is not scanned adds no edge and raises no error
+  const missing = scanOf({
+    'All.vbg': crlf(['VBGROUP 5.0', 'StartupProject=gone\\G.vbp', 'Project=a\\A.vbp']),
+    'a/A.vbp': crlf(['Type=Exe', 'Module=M; M.bas']),
+    'a/M.bas': main('M'),
+  });
+  assert.deepEqual(groupEdges(missing).map((e) => e.to), ['a/A.vbp']);
+
+  // the group stays an entry point
+  assert.ok(out.slice(out.indexOf('ENTRYPOINT'), out.indexOf('IMPORT EDGES')).includes('All.vbg'));
+});
+
 // ---------- health ----------
 
 test('VB6: connection string passwords are found; a password built at run time and commented lines are not', () => {
