@@ -475,7 +475,11 @@ export function vb6Links(files) {
       const f = byPath.get(p);
       if (!f?.vb6 || f.vb6.kind === 'project' || f.vb6.kind === 'group') continue;
       add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name });
-      if (f.vb6.kind === 'module') for (const name of f.vb6.pub) add(publics, name.toLowerCase(), { path: p, name });
+      if (f.vb6.kind === 'module') {
+        // once per file: a Property Get and Let (or any repeat, in any case) is one name, not two files sharing it
+        const seen = new Set();
+        for (const name of f.vb6.pub) if (!seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); add(publics, name.toLowerCase(), { path: p, name }); }
+      }
     }
     return { types, publics };
   };

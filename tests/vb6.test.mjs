@@ -273,6 +273,35 @@ test('VB6: a continuation in a comment or a string does not join the next line',
   assert.equal(vb6.bare.get('cmsg2'), 6);
 });
 
+test('VB6: a public Property Get and Let of one name is one name, and a bare use of it links', () => {
+  const cfg = (...props) => crlf(['Attribute VB_Name = "Cfg"', 'Private mLevel As Long', ...props]);
+  const main = crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Verbosity = 3', '  Debug.Print Verbosity', 'End Sub']);
+  const app = { 'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=Cfg; Cfg.bas']), 'Main.bas': main };
+  const scan = scanOf({
+    ...app,
+    'Cfg.bas': cfg('Public Property Get Verbosity() As Long', '  Verbosity = mLevel', 'End Property', 'Public Property Let Verbosity(ByVal v As Long)', '  mLevel = v', 'End Property'),
+  });
+  assert.ok(linksOf(scan).includes('Main.bas -> Cfg.bas'), linksOf(scan).join('\n'));
+  assert.deepEqual(scan.edges.find((e) => e.from === 'Main.bas' && e.to === 'Cfg.bas').names, ['Verbosity']);
+  // names that differ only in case are one name
+  const cased = scanOf({
+    ...app,
+    'Cfg.bas': cfg('Public Property Get Verbosity() As Long', 'End Property', 'Public Property Let VERBOSITY(ByVal v As Long)', 'End Property'),
+  });
+  assert.ok(linksOf(cased).includes('Main.bas -> Cfg.bas'), linksOf(cased).join('\n'));
+  assert.deepEqual(cased.edges.find((e) => e.from === 'Main.bas' && e.to === 'Cfg.bas').names, ['Verbosity']);
+});
+
+test('VB6: a public property two modules both declare stays unlinked', () => {
+  const clash = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Module=Cfg; Cfg.bas', 'Module=Cfg2; Cfg2.bas']),
+    'Cfg.bas': 'Attribute VB_Name = "Cfg"\r\nPublic Property Get Verbosity() As Long\r\nEnd Property\r\n',
+    'Cfg2.bas': 'Attribute VB_Name = "Cfg2"\r\nPublic Property Get Verbosity() As Long\r\nEnd Property\r\n',
+    'Main.bas': 'Attribute VB_Name = "Main"\r\nSub Main()\r\n  Debug.Print Verbosity\r\nEnd Sub\r\n',
+  });
+  assert.deepEqual(linksOf(clash), []);
+});
+
 test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
   const links = linksOf(scanOf(PROJECTS));
   assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
