@@ -628,6 +628,23 @@ test('VB6: a quoted connection string password (PWD=""x;y"" or PWD=\'x;y\') is r
   ]) assert.ok(!/Sup3r|S3cret/.test(maskSecrets(src, vb6File)), src);
 });
 
+test('VB6: joined literals keep every password found, even two in one run, a long run, or one with an apostrophe', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  // two connection strings chained together: both passwords are found and hidden
+  const two = 'a = "DSN=a;UID=sa;PWD=Sup3rS3cret!" & _\r\n "DSN=b;UID=sa;PWD=Hunter2xyzzy!"';
+  assert.deepEqual(issues(two).map((i) => i.line), [1, 2]);
+  assert.ok(!/Sup3r|Hunter2/.test(maskSecrets(two, vb6File)));
+  // a connection string chained to more than 600 characters of other text is read literal by literal, as before
+  const long = 'a = "' + 'x'.repeat(590) + '" & _\r\n "DSN=a;UID=sa;PWD=Sup3rS3cret!"';
+  assert.deepEqual(issues(long).map((i) => i.line), [2]);
+  assert.ok(!/Sup3r/.test(maskSecrets(long, vb6File)));
+  // a password with an apostrophe in it is hidden on its continuation line too
+  for (const src of ['cn = "DSN=orders;UID=sa;PWD=Sup3r" & _\r\n "S3c\'ret!"', 'cn = "DSN=orders;UID=sa;PWD=\'Sup3r" & _\r\n ";S3cret!\'"']) {
+    assert.equal(issues(src).length, 1, src);
+    assert.ok(!/Sup3r|S3c|ret!/.test(maskSecrets(src, vb6File)), src);
+  }
+});
+
 test('VB6: very long joined connection strings are read in linear time', () => {
   const t0 = Date.now();
   const chain = 'x = ' + '"Server=a;" & '.repeat(30000) + '"z"';
