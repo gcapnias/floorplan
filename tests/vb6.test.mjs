@@ -84,6 +84,23 @@ test('VB6: a .cls or .bas that is another language is not read as VB6', () => {
   assert.equal(file(scanOf({ 'tiny.bas': 'Public foo\r\n' }), 'tiny.bas').lang, 'vb6');
   const scan = scanOf({ 'force/Invoice.cls': 'public with sharing class Invoice {\n  public void go() {}\n}\n', 'doc/report.cls': '\\ProvidesClass{report}\n\\LoadClass{article}\n' });
   assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6'), []);
+  // an Apex nested enum, or a method returning Type, is not a VB6 Enum/Type declaration
+  const apexEnum = 'public class Foo {\n  public enum State {\n    A, B\n  }\n  public void run() {\n  }\n}\n';
+  assert.ok(!looksLikeVb6(apexEnum));
+  assert.ok(notVb6(apexEnum));
+  assert.ok(notVb6('public with sharing class Foo {\n  public enum State { A, B }\n  private Integer x;\n}\n'));
+  assert.ok(notVb6('public class Foo {\n  public Type getType() {\n    return null;\n  }\n}\n'));
+  // VB6 declarations still count
+  assert.ok(looksLikeVb6('Public Enum State\r\n A\r\nEnd Enum\r\n'));
+  assert.ok(looksLikeVb6('Public Enum State\n A\nEnd Enum\n'));
+  assert.ok(looksLikeVb6('Enum State\r\n A\r\nEnd Enum\r\n'));
+  assert.ok(looksLikeVb6("Public Enum State ' the states\r\n A\r\nEnd Enum\r\n"));
+  assert.ok(looksLikeVb6('Private Type T\r\n x As Long\r\nEnd Type\r\n'));
+  assert.ok(looksLikeVb6("Private Type Rec ' note\r\n x As Long\r\nEnd Type\r\n"));
+  // scanned, the Apex file is not VB6 and has no State symbol
+  const apexScan = scanOf({ 'force/Foo.cls': apexEnum });
+  assert.deepEqual(apexScan.files.filter((f) => f.lang === 'vb6'), []);
+  assert.ok(!JSON.stringify(apexScan).includes('State'));
 });
 
 // ---------- stripping comments and strings ----------
