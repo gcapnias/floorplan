@@ -345,7 +345,7 @@ export function extractVb6(src, filePath) {
     const m = /^\s*Begin\s+([\w.]+)\s+([A-Za-z_]\w*)/i.exec(t);
     if (!m) return;
     declared.add(m[2].toLowerCase());
-    if (m[1].includes('.') && !/^vb\./i.test(m[1])) designerTypes.set(m[1].split('.').pop().toLowerCase(), hdr.designerStart + i + 1);
+    if (m[1].includes('.') && !/^vb\./i.test(m[1])) { const q = m[1].toLowerCase(); if (!designerTypes.has(q)) designerTypes.set(q, hdr.designerStart + i + 1); }
   });
 
   const bodySrc = lines.slice(bodyStart).join('\n');
@@ -411,7 +411,7 @@ export function extractVb6(src, filePath) {
   for (const s of symbols) { if (s === own) continue; const d = commentAbove(lines, s.line); if (d) s.docText = d; }
 
   const names = readNames(code, at, firstLine);
-  for (const [t, line] of designerTypes) if (!names.types.has(t)) names.types.set(t, line);
+  for (const [q, line] of designerTypes) if (!names.qtypes.has(q)) names.qtypes.set(q, line);
 
   return {
     ...common, imports, symbols, docText, loc: countCode(lines, bodyStart),

@@ -345,6 +345,25 @@ test("VB6: a type qualified with the project's own name links, a library or anot
   assert.deepEqual(linksOf(more), ['Main.bas -> CBase.cls', 'Main.bas -> CMsg.cls']);
 });
 
+test("VB6: a control qualified with the project's own name links, a library's or another project's does not", () => {
+  const ctl = (n) => crlf(['VERSION 5.00', `Begin VB.UserControl ${n}`, 'End', `Attribute VB_Name = "${n}"`, 'Public Sub Hi()', 'End Sub']);
+  const frm = (...ctrls) => crlf(['VERSION 5.00', 'Begin VB.Form F', ...ctrls.map((c) => `   Begin ${c}`), '      Left = 0', ...ctrls.map(() => '   End'), 'End', 'Attribute VB_Name = "F"', 'Option Explicit']);
+  const scan = (ctrls, vbp = ['Type=Exe', 'Name="App"']) => linksOf(scanOf({
+    'App.vbp': crlf([...vbp, 'Form=F.frm', 'UserControl=StatusBar.ctl', 'UserControl=ucGauge.ctl']),
+    'F.frm': frm(...ctrls), 'StatusBar.ctl': ctl('StatusBar'), 'ucGauge.ctl': ctl('ucGauge'),
+  }));
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb']), []);
+  assert.deepEqual(scan(['Other.ucGauge g']), []);
+  assert.deepEqual(scan(['App.ucGauge g']), ['F.frm -> ucGauge.ctl']);
+  assert.deepEqual(scan(['app.UCGAUGE g']), ['F.frm -> ucGauge.ctl']); // case does not matter
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb', 'App.ucGauge g']), ['F.frm -> ucGauge.ctl']);
+  assert.deepEqual(scan(['VB.PictureBox p']), []);
+  assert.deepEqual(scan(['App.ucGauge g'], ['Type=Exe']), ['F.frm -> ucGauge.ctl']); // no Name=: the file name qualifies
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb'], ['Type=Exe']), []);
+  // a form no project lists has no project name to qualify with
+  assert.deepEqual(linksOf(scanOf({ 'F.frm': frm('App.ucGauge g'), 'ucGauge.ctl': ctl('ucGauge') })), []);
+});
+
 test('VB6: a project without a Name is qualified by its file name, and a qualified type in an unlisted file does not link', () => {
   const cls = 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n';
   const files = {
