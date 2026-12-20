@@ -287,7 +287,7 @@ function parseProject(lines) {
       case 'startup': startup = unquote(value); break;
       case 'name': name = unquote(value); break;
       case 'type': type = unquote(value); break;
-      case 'project': groupProjects.push({ path: unquote(value), line }); break;
+      case 'project': case 'startupproject': groupProjects.push({ path: unquote(value), line }); break; // a group's startup project is often listed only under StartupProject=
       case 'reference': {
         // *\G{guid}#version#flags#path#description is a library; *\Apath.vbp is another project
         if (/^\*\\A/i.test(value)) { refs.push({ path: value.slice(3).trim(), line }); break; }
@@ -449,7 +449,11 @@ export function vb6Links(files) {
     for (const m of members) { if (!listedBy.has(m.file)) listedBy.set(m.file, []); listedBy.get(m.file).push(project); }
   }
   for (const f of vb.filter((x) => x.vb6.kind === 'group')) {
-    for (const p of f.vb6.project.groupProjects) { const t = locate(P.dirname(f.path), p.path); if (t) edge(f.path, t, p.line, [], 'project'); }
+    const linked = new Set(); // a project named under both keys gets one edge, at the first line that lists it
+    for (const p of f.vb6.project.groupProjects) {
+      const t = locate(P.dirname(f.path), p.path);
+      if (t && !linked.has(t)) { linked.add(t); edge(f.path, t, p.line, [], 'project'); }
+    }
   }
 
   // a file no project lists belongs to the nearest folder up the tree that holds a project: it may use that folder's
