@@ -362,7 +362,9 @@ export function extractVb6(src, filePath) {
   for (const { text, line } of stmts) {
     if (block) {
       if (/^End\s+(?:Enum|Type)\b/i.test(text)) { block = null; continue; }
-      if (block.enum) { const m = /^([A-Za-z_]\w*)/.exec(text); if (m) { declared.add(m[1].toLowerCase()); if (block.pub) pub.push(m[1]); } }
+      // enum members and a Type's fields are declared here; only the members of a public enum are public names
+      const m = /^([A-Za-z_]\w*)/.exec(text);
+      if (m) { declared.add(m[1].toLowerCase()); if (block.enum && block.pub) pub.push(m[1]); }
       continue;
     }
     let m;
@@ -517,7 +519,6 @@ export function vb6Links(files) {
         if (t && t.kind !== 'module') hit(t, t.name, line);
       }
       for (const [l, line] of v.bare) {
-        if (l.length < 3) continue;
         const t = unique(scope.types.get(l));
         if (t) {
           const shadowed = v.declared.has(l);

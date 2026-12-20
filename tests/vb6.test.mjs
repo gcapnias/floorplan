@@ -377,6 +377,32 @@ test('VB6: a local, a parameter or a control with a module\'s name does not link
   assert.deepEqual(linksOf(ok), ['Main.bas -> modUtil.bas']);
 });
 
+test('VB6: one- and two-letter public names link, a Type field is not a use, and a shared short name stays unlinked', () => {
+  const app = (extra) => crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', ...extra]);
+  const scan = scanOf({
+    'App.vbp': app(['Module=Util; Util.bas', 'Module=IO; IO.bas', 'Module=Rec; Rec.bas', 'Module=Other; Other.bas']),
+    'Util.bas': crlf(['Attribute VB_Name = "Util"', 'Public Sub Go()', 'End Sub', 'Public ID As Long', 'Public Const Zed = 1']),
+    'IO.bas': crlf(['Attribute VB_Name = "IO"', 'Public Sub Read()', 'End Sub']),
+    'Rec.bas': crlf(['Attribute VB_Name = "Rec"', 'Public Type T', '  ID As Long', '  Zed As Long', 'End Type']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Go', '  IO.Read', 'End Sub']),
+    'Other.bas': crlf(['Attribute VB_Name = "Other"', 'Sub Other(ByVal Go As Long)', '  Dim Zed As Long', '  Zed = Go + ID', 'End Sub']),
+  });
+  assert.deepEqual(linksOf(scan), ['Main.bas -> IO.bas', 'Main.bas -> Util.bas', 'Other.bas -> Util.bas']);
+  assert.deepEqual(scan.edges.find((e) => e.from === 'Other.bas' && e.to === 'Util.bas').names, ['ID']);
+  // a Type's fields are declared in its file, and never public names
+  const rec = extract(crlf(['Attribute VB_Name = "Rec"', 'Public Type T', '  ID As Long', 'End Type']), 'vb6', 'Rec.bas').vb6;
+  assert.ok(rec.declared.has('id'));
+  assert.ok(!rec.pub.some((n) => n.toLowerCase() === 'id'));
+  // a short name two modules both declare is ambiguous
+  const clash = scanOf({
+    'App.vbp': app(['Module=A; A.bas', 'Module=B; B.bas']),
+    'A.bas': 'Attribute VB_Name = "A"\r\nPublic Sub Go()\r\nEnd Sub\r\n',
+    'B.bas': 'Attribute VB_Name = "B"\r\nPublic Sub Go()\r\nEnd Sub\r\n',
+    'Main.bas': 'Attribute VB_Name = "Main"\r\nSub Main()\r\n  Go\r\nEnd Sub\r\n',
+  });
+  assert.deepEqual(linksOf(clash), []);
+});
+
 test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
   const links = linksOf(scanOf(PROJECTS));
   assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
