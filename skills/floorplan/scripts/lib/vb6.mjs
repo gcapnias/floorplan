@@ -234,7 +234,9 @@ const TYPE_BEFORE = new Set(['new', 'as', 'implements', 'is', 'load', 'unload'])
  *   qual: names followed by a dot (`frmMain.Show`, `modUtilities.Trim2`);
  *   types: names after New, As, Implements, Is, Load and Unload (and `Lib.Class` after those).
  */
-function readNames(code, at, firstLine) {
+function readNames(source, at, firstLine) {
+  // a line continued by ` _` reads as one line: blank the continuation (and its line break), keeping every offset, and `at` keeps the real breaks
+  const code = source.replace(/(?:^|[ \t])_[ \t]*\r?\n/gm, (c) => ' '.repeat(c.length));
   const bare = new Map(), qual = new Set(), types = new Map();
   let prev = null;
   const n = code.length;

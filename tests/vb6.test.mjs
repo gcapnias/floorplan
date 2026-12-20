@@ -242,6 +242,37 @@ test('VB6: files link by class, form and module name, inside the project that li
   assert.deepEqual(links.filter((l) => l.includes('other/')), ['other/frmMain.frm -> other/Form1.frm']);
 });
 
+test('VB6: a type name on the line after a continuation is the type, at its own line', () => {
+  const src = ['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim msg As _', '      CMsg', '  Set msg = New _', '     CMsg', 'End Sub', ''].join('\r\n');
+  const { vb6 } = extract(src, 'vb6', 'Main.bas');
+  assert.deepEqual([...vb6.types], [['cmsg', 4]]);
+  const project = (main) => ({
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls']),
+    'CMsg.cls': 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n',
+    'Main.bas': main,
+  });
+  const scan = scanOf(project(src));
+  assert.ok(linksOf(scan).includes('Main.bas -> CMsg.cls'), linksOf(scan).join('\n'));
+  assert.deepEqual(scan.edges.find((e) => e.from === 'Main.bas' && e.to === 'CMsg.cls').names, ['CMsg']);
+  // the same declaration on one line gives the same link
+  const flat = scanOf(project(crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim msg As CMsg', 'End Sub'])));
+  assert.deepEqual(linksOf(flat), ['Main.bas -> CMsg.cls']);
+  // Implements and a qualified type read the same way; names after a continuation keep their own line
+  const impl = extract(['Attribute VB_Name = "C"', 'Implements _', '  CMsg', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
+  assert.equal(impl.types.get('cmsg'), 3);
+  assert.equal(impl.types.get('lib'), 5);
+  assert.ok(!impl.types.has('_'));
+  assert.ok(![...impl.bare.keys()].includes('_'));
+});
+
+test('VB6: a continuation in a comment or a string does not join the next line', () => {
+  const src = ["Attribute VB_Name = \"Main\"", "Sub Main()", "  Dim a As Long ' trailing _", "  CMsg", '  MsgBox "As _"', '  CMsg2', 'End Sub', ''].join('\r\n');
+  const { vb6 } = extract(src, 'vb6', 'Main.bas');
+  assert.deepEqual([...vb6.types], [['long', 3]]);
+  assert.equal(vb6.bare.get('cmsg'), 4);
+  assert.equal(vb6.bare.get('cmsg2'), 6);
+});
+
 test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
   const links = linksOf(scanOf(PROJECTS));
   assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
