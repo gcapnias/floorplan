@@ -122,6 +122,46 @@ test('VB6: comments, Rem lines and string contents are blanked, and nothing shif
   assert.deepEqual(out.split('\r\n').map((l) => l.length), src.split('\r\n').map((l) => l.length));
 });
 
+test('VB6: a numeric line label does not hide a Rem comment', () => {
+  const src = ['100 Rem New CMsg', '  110\tRem As CMsg', '120 x = 1 : Rem As Other', '130 Remainder = 2', 'x = 100 Rem New CMsg2'].join('\r\n');
+  const out = stripVb6(src);
+  assert.equal(out.length, src.length);
+  const got = out.split('\r\n');
+  assert.ok(!/CMsg|Other/.test(got.slice(0, 3).join('')), out);           // the three comments are blanked
+  assert.match(got[0], /^100 +$/);                                         // the label stays, the comment goes
+  assert.equal(got[3], '130 Remainder = 2');                               // not a comment
+  assert.equal(got[4], 'x = 100 Rem New CMsg2');                           // Rem mid-statement is not a comment
+  assert.deepEqual(out.split('\r\n').map((l) => l.length), src.split('\r\n').map((l) => l.length));
+
+  const proj = crlf(['Type=Exe', 'Name="App"', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls']);
+  const cmsg = 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n';
+  const main = (body) => crlf(['Attribute VB_Name = "Main"', 'Sub Main()', ...body, 'End Sub']);
+  assert.deepEqual(linksOf(scanOf({ 'App.vbp': proj, 'CMsg.cls': cmsg, 'Main.bas': main(['100 Rem New CMsg']) })), []);        // today: Main.bas -> CMsg.cls
+  assert.deepEqual(linksOf(scanOf({ 'App.vbp': proj, 'CMsg.cls': cmsg, 'Main.bas': main(['100 Dim m As CMsg']) })), ['Main.bas -> CMsg.cls']);
+});
+
+test('VB6: a numeric line label does not hide a declaration', () => {
+  const proj = crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas']);
+  const util = crlf(['Attribute VB_Name = "modUtil"', 'Public Sub Run()', 'End Sub']);
+  const main = (body) => crlf(['Attribute VB_Name = "Main"', 'Sub Main()', ...body, 'End Sub']);
+  // a numbered local with a module's name shadows the module (today: Main.bas -> modUtil.bas)
+  assert.deepEqual(linksOf(scanOf({ 'App.vbp': proj, 'modUtil.bas': util, 'Main.bas': main(['20 Dim modUtil As Object', '30 modUtil.Run']) })), []);
+  // not shadowed: still links
+  assert.deepEqual(linksOf(scanOf({ 'App.vbp': proj, 'modUtil.bas': util, 'Main.bas': main(['30 modUtil.Run']) })), ['Main.bas -> modUtil.bas']);
+});
+
+test('VB6: numeric line labels are read in linear time', () => {
+  const cases = { digits: '1 '.repeat(256 * 1024), labels: '100 Rem x\r\n'.repeat(40000) };
+  for (const [name, src] of Object.entries(cases)) {
+    for (const p of ['Evil.bas', 'Evil.frm', 'Evil.vbp']) {
+      const t = performance.now();
+      extract(src, 'vb6', p);
+      const ms = performance.now() - t;
+      assert.ok(ms < 2000, `${name} ${p}: ${Math.round(ms)} ms`);
+    }
+  }
+});
+
 // ---------- definitions ----------
 
 const MODULE = crlf([

@@ -29,7 +29,7 @@ const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 &
 
 /**
  * VB6 code with comments blanked and the inside of string literals blanked, offsets and line breaks kept.
- * `'` starts a comment, `Rem` too where a statement starts (line start, or after `:`); a string ends at its closing
+ * `'` starts a comment, `Rem` too where a statement starts (line start, after a numeric line label, or after `:`); a string ends at its closing
  * quote (`""` is a quote inside it) or at the end of the line, since VB strings can't span lines.
  */
 export function stripVb6(src) {
@@ -53,6 +53,12 @@ export function stripVb6(src) {
       i = src.charCodeAt(j) === 34 ? j + 1 : j;
       stmt = false;
     } else if (c === 39) { const j = eol(i); blankTo(i, j); i = j; }
+    else if (stmt && c >= 48 && c <= 57) { // a numeric line label leaves the statement still to start, unless it is the start of a word
+      let j = i + 1;
+      while (j < n) { const d = src.charCodeAt(j); if (d < 48 || d > 57) break; j++; }
+      stmt = !isWord(src.charCodeAt(j));
+      i = j;
+    }
     else if (c === 58 && src.charCodeAt(i + 1) !== 61) { stmt = true; i++; }
     else if (stmt && (c | 32) === 114 && (src.charCodeAt(i + 1) | 32) === 101 && (src.charCodeAt(i + 2) | 32) === 109 && !isWord(src.charCodeAt(i + 3))) { const j = eol(i); blankTo(i, j); i = j; }
     else { stmt = false; i++; }
@@ -145,6 +151,9 @@ function bracketed(text, open) {
   return text.slice(open + 1);
 }
 
+/** A statement trimmed, without the numeric line label (`20 Dim x`) in front of it. */
+const unlabel = (piece) => piece.trim().replace(/^\d+\s+/, '');
+
 /** The statements of stripped code, with a line continued by ` _` joined to the one it continues: [{ text, line }]. */
 function statements(code, firstLine) {
   const out = [];
@@ -159,10 +168,10 @@ function statements(code, firstLine) {
     }
     const line = acc ? accLine : firstLine + i;
     // statements share a line when separated by a colon (but `:=` names an argument)
-    for (const piece of (acc + t).split(/:(?!=)/)) if (piece.trim()) out.push({ text: piece.trim(), line });
+    for (const piece of (acc + t).split(/:(?!=)/)) { const text = unlabel(piece); if (text) out.push({ text, line }); }
     acc = '';
   }
-  for (const piece of acc.split(/:(?!=)/)) if (piece.trim()) out.push({ text: piece.trim(), line: accLine });
+  for (const piece of acc.split(/:(?!=)/)) { const text = unlabel(piece); if (text) out.push({ text, line: accLine }); }
   return out;
 }
 
