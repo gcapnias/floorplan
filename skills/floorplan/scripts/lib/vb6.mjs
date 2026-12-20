@@ -354,7 +354,7 @@ export function extractVb6(src, filePath) {
     const m = /^\s*Begin\s+([\w.]+)\s+([A-Za-z_]\w*)/i.exec(t);
     if (!m) return;
     declared.add(m[2].toLowerCase());
-    if (m[1].includes('.') && !/^vb\./i.test(m[1])) designerTypes.set(m[1].split('.').pop().toLowerCase(), hdr.designerStart + i + 1);
+    if (m[1].includes('.') && !/^vb\./i.test(m[1])) { const q = m[1].toLowerCase(); if (!designerTypes.has(q)) designerTypes.set(q, hdr.designerStart + i + 1); }
   });
 
   const bodySrc = lines.slice(bodyStart).join('\n');
@@ -401,7 +401,12 @@ export function extractVb6(src, filePath) {
       const word = /^(?:(?:Public|Private|Global)\s+)?(Declare|Event|Enum|Type)\b/i.exec(text)[1].toLowerCase();
       const priv = /^private$/i.test(def[1] || '');
       symbols.push({ name: def[2], kind: { declare: 'function', event: 'event', enum: 'enum', type: 'type' }[word], line, ...(priv ? { private: true } : {}) });
-      if (word !== 'event') declared.add(def[2].toLowerCase());
+      declared.add(def[2].toLowerCase());
+      // the parameters of an Event or a Declare are names of the file too; the first "(" after the name opens them
+      if (word === 'event' || word === 'declare') {
+        const open = text.indexOf('(', def[0].length);
+        if (open >= 0) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
+      }
       if (!priv && kind === 'module' && word !== 'event') pub.push(def[2]);
       if (word === 'enum') block = { enum: true, pub: !priv && kind === 'module' };
       else if (word === 'type') block = { enum: false };
@@ -420,7 +425,7 @@ export function extractVb6(src, filePath) {
   for (const s of symbols) { if (s === own) continue; const d = commentAbove(lines, s.line); if (d) s.docText = d; }
 
   const names = readNames(code, at, firstLine);
-  for (const [t, line] of designerTypes) if (!names.types.has(t)) names.types.set(t, line);
+  for (const [q, line] of designerTypes) if (!names.qtypes.has(q)) names.qtypes.set(q, line);
 
   return {
     ...common, imports, symbols, docText, loc: countCode(lines, bodyStart),

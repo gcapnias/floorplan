@@ -385,6 +385,25 @@ test("VB6: a type qualified with the project's own name links, a library or anot
   assert.deepEqual(linksOf(more), ['Main.bas -> CBase.cls', 'Main.bas -> CMsg.cls']);
 });
 
+test("VB6: a control qualified with the project's own name links, a library's or another project's does not", () => {
+  const ctl = (n) => crlf(['VERSION 5.00', `Begin VB.UserControl ${n}`, 'End', `Attribute VB_Name = "${n}"`, 'Public Sub Hi()', 'End Sub']);
+  const frm = (...ctrls) => crlf(['VERSION 5.00', 'Begin VB.Form F', ...ctrls.map((c) => `   Begin ${c}`), '      Left = 0', ...ctrls.map(() => '   End'), 'End', 'Attribute VB_Name = "F"', 'Option Explicit']);
+  const scan = (ctrls, vbp = ['Type=Exe', 'Name="App"']) => linksOf(scanOf({
+    'App.vbp': crlf([...vbp, 'Form=F.frm', 'UserControl=StatusBar.ctl', 'UserControl=ucGauge.ctl']),
+    'F.frm': frm(...ctrls), 'StatusBar.ctl': ctl('StatusBar'), 'ucGauge.ctl': ctl('ucGauge'),
+  }));
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb']), []);
+  assert.deepEqual(scan(['Other.ucGauge g']), []);
+  assert.deepEqual(scan(['App.ucGauge g']), ['F.frm -> ucGauge.ctl']);
+  assert.deepEqual(scan(['app.UCGAUGE g']), ['F.frm -> ucGauge.ctl']); // case does not matter
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb', 'App.ucGauge g']), ['F.frm -> ucGauge.ctl']);
+  assert.deepEqual(scan(['VB.PictureBox p']), []);
+  assert.deepEqual(scan(['App.ucGauge g'], ['Type=Exe']), ['F.frm -> ucGauge.ctl']); // no Name=: the file name qualifies
+  assert.deepEqual(scan(['MSComctlLib.StatusBar sb'], ['Type=Exe']), []);
+  // a form no project lists has no project name to qualify with
+  assert.deepEqual(linksOf(scanOf({ 'F.frm': frm('App.ucGauge g'), 'ucGauge.ctl': ctl('ucGauge') })), []);
+});
+
 test('VB6: a project without a Name is qualified by its file name, and a qualified type in an unlisted file does not link', () => {
   const cls = 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n';
   const files = {
@@ -432,6 +451,29 @@ test('VB6: a local, a parameter or a control with a module\'s name does not link
     'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  modUtil.Run', 'End Sub']),
   });
   assert.deepEqual(linksOf(ok), ['Main.bas -> modUtil.bas']);
+});
+
+test('VB6: an event, and the parameters of an event or a Declare, are declared names and do not link to a module', () => {
+  const proj = crlf(['Type=Exe', 'Name="App"', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=Util; Util.bas', 'Class=CSrc; CSrc.cls']);
+  const util = crlf(['Attribute VB_Name = "Util"', 'Public Sub Done()', 'End Sub', 'Public ID As Long', 'Public Sub Notify()', 'End Sub', 'Public hWnd As Long']);
+  const main = crlf(['Attribute VB_Name = "Main"', 'Sub Main()', 'End Sub']);
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': proj, 'Main.bas': main, 'Util.bas': util,
+    'CSrc.cls': crlf(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CSrc"', ...body]),
+  }));
+  assert.deepEqual(links('Public Event Done(ByVal ID As Long)'), []);
+  assert.deepEqual(links('Public Event Done()', 'Sub X()', '  RaiseEvent Done', 'End Sub'), []); // the event's own name
+  assert.deepEqual(links('Public Event Notify(ByRef Val As String, Optional ID As Long)'), []);
+  assert.deepEqual(links('Public Event Done( _', '   ByVal ID As Long)'), []); // over a continuation
+  assert.deepEqual(links('Private Declare Function Foo Lib "user32" (ByVal hWnd As Long, ByVal ID As Long) As Long'), []);
+  assert.deepEqual(links('Private Declare Sub Bar Lib "user32" Alias "BarA" (ByVal hWnd As Long)'), []);
+  // a real use still links, and a qualified use of the module still does
+  assert.deepEqual(links('Sub X()', '  Done', 'End Sub'), ['CSrc.cls -> Util.bas']);
+  assert.deepEqual(links('Public Event Done()', 'Sub X()', '  Util.Done', 'End Sub'), ['CSrc.cls -> Util.bas']);
+  // the event is a declared name of the file, not a public name of a module
+  const { vb6 } = extract(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CSrc"', 'Public Event Done(ByVal ID As Long)', ''].join('\r\n'), 'vb6', 'CSrc.cls');
+  assert.ok(vb6.declared.has('done') && vb6.declared.has('id'));
+  assert.deepEqual(vb6.pub, []);
 });
 
 test('VB6: one- and two-letter public names link, a Type field is not a use, and a shared short name stays unlinked', () => {
