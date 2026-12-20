@@ -537,6 +537,27 @@ test('VB6: connection string passwords are found; a password built at run time a
   assert.ok(!shown.includes('Sup3rS3cret'));
 });
 
+test('VB6: a short literal before a connection string on the same line does not hide its password', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const what = 'a database password inside a connection string';
+  // a short literal before the connection string, on the same line
+  const one = issues('MsgBox "ok" : cn.ConnectionString = "DSN=orders;UID=sa;PWD=Sup3rS3cret!"');
+  assert.equal(one.length, 1);
+  assert.equal(one[0].what, what);
+  assert.equal(issues('x = "" : cn.ConnectionString = "DSN=orders;UID=sa;PWD=Sup3rS3cret!"').length, 1);
+  // guards: an even number of short quotes, and escaped quotes in an earlier literal
+  assert.equal(issues('MsgBox "a" & "b" : cn = "Provider=SQLOLEDB;Server=db1;Password=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "x""y" & ";" & "DSN=orders;UID=sa;PWD=Sup3rS3cret!"').length, 1);
+  // must stay quiet
+  assert.equal(issues('MsgBox "ok" : cn = "DSN=orders;UID=sa;PWD=" & sPwd').length, 0);
+  assert.equal(issues('MsgBox "ok" : x = "hello world, nothing here"').length, 0);
+  // the reported line is the line of the literal that holds the password; the password is never shown
+  const two = issues('x = 1\r\nMsgBox "ok" : cn = "DSN=orders;UID=sa;PWD=Sup3rS3cret!"');
+  assert.equal(two.length, 1);
+  assert.equal(two[0].line, 2);
+  assert.ok(!JSON.stringify(one).includes('Sup3rS3cret'));
+});
+
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
   assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
   assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
