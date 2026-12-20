@@ -232,10 +232,13 @@ const TYPE_BEFORE = new Set(['new', 'as', 'implements', 'is', 'load', 'unload'])
  * The names a file's code uses, for linking it to the files that define them:
  *   bare: every name not reached through a dot (`CMsg`, `ReadIniSettings`, not `.Count`), first line each;
  *   qual: names followed by a dot (`frmMain.Show`, `modUtilities.Trim2`);
- *   types: names after New, As, Implements, Is, Load and Unload (and `Lib.Class` after those).
+ *   types: names after New, As, Implements, Is, Load and Unload;
+ *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in types.
  */
-function readNames(code, at, firstLine) {
-  const bare = new Map(), qual = new Set(), types = new Map();
+function readNames(source, at, firstLine) {
+  // a line continued by ` _` reads as one line: blank the continuation (and its line break), keeping every offset, and `at` keeps the real breaks
+  const code = source.replace(/(?:^|[ \t])_[ \t]*\r?\n/gm, (c) => ' '.repeat(c.length));
+  const bare = new Map(), qual = new Set(), types = new Map(), qtypes = new Map();
   let prev = null;
   const n = code.length;
   for (const m of code.matchAll(TOKEN)) {
@@ -248,13 +251,17 @@ function readNames(code, at, firstLine) {
     while (a < n && (code[a] === ' ' || code[a] === '\t')) a++;
     const after = code[a];
     const named = after === ':' && code[a + 1] === '=';
-    const adjacent = prev && prev.end === b + 1;
+    // the token before this one, with only blanks between (for a name after a dot: the blanks before the dot)
+    let q = b - 1;
+    if (before === '.') while (q >= 0 && (code[q] === ' ' || code[q] === '\t')) q--;
+    const adjacent = prev && prev.end === (dotBefore ? q : b) + 1;
     const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && TYPE_BEFORE.has(prev.l));
     if (!dotBefore && !named) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
-    if (typeCtx && !types.has(l)) types.set(l, firstLine + at(start) - 1);
-    prev = { l, end, typeCtx: typeCtx && after === '.' };
+    if (typeCtx && !dotBefore && !types.has(l)) types.set(l, firstLine + at(start) - 1);
+    if (typeCtx && dotBefore && prev.direct && !qtypes.has(`${prev.l}.${l}`)) qtypes.set(`${prev.l}.${l}`, firstLine + at(start) - 1);
+    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore };
   }
-  return { bare, qual, types };
+  return { bare, qual, types, qtypes };
 }
 
 // ---------- one file ----------
@@ -355,7 +362,9 @@ export function extractVb6(src, filePath) {
   for (const { text, line } of stmts) {
     if (block) {
       if (/^End\s+(?:Enum|Type)\b/i.test(text)) { block = null; continue; }
-      if (block.enum) { const m = /^([A-Za-z_]\w*)/.exec(text); if (m) { declared.add(m[1].toLowerCase()); if (block.pub) pub.push(m[1]); } }
+      // enum members and a Type's fields are declared here; only the members of a public enum are public names
+      const m = /^([A-Za-z_]\w*)/.exec(text);
+      if (m) { declared.add(m[1].toLowerCase()); if (block.enum && block.pub) pub.push(m[1]); }
       continue;
     }
     let m;
@@ -466,18 +475,22 @@ export function vb6Links(files) {
   for (const f of orphans) { const d = nearestDir(f.path) ?? '\0'; if (!orphanGroups.has(d)) orphanGroups.set(d, []); orphanGroups.get(d).push(f); }
 
   // a scope's names: what a file in it can see
-  const makeScope = (paths) => {
+  const makeScope = (paths, project = null) => {
     const types = new Map(), publics = new Map();
     const add = (m, k, v) => { if (m.has(k)) m.get(k).push(v); else m.set(k, [v]); };
     for (const p of paths) {
       const f = byPath.get(p);
       if (!f?.vb6 || f.vb6.kind === 'project' || f.vb6.kind === 'group') continue;
       add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name });
-      if (f.vb6.kind === 'module') for (const name of f.vb6.pub) add(publics, name.toLowerCase(), { path: p, name });
+      if (f.vb6.kind === 'module') {
+        // once per file: a Property Get and Let (or any repeat, in any case) is one name, not two files sharing it
+        const seen = new Set();
+        for (const name of f.vb6.pub) if (!seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); add(publics, name.toLowerCase(), { path: p, name }); }
+      }
     }
-    return { types, publics };
+    return { types, publics, project: project?.toLowerCase() ?? null };
   };
-  for (const pr of projects) pr.scope = makeScope(pr.members.map((m) => m.file));
+  for (const pr of projects) pr.scope = makeScope(pr.members.map((m) => m.file), pr.name);
   const orphanScopes = new Map();
   for (const [d, list] of orphanGroups) {
     const own = projects.filter((p) => P.dirname(p.file.path) === d).flatMap((p) => p.members.map((m) => m.file));
@@ -498,13 +511,19 @@ export function vb6Links(files) {
     for (const scope of scopesOf(f)) {
       if (!scope) continue;
       for (const [l, line] of v.types) { const t = unique(scope.types.get(l)); if (t && t.kind !== 'module') hit(t, t.name, line); }
+      // `App.CMsg` is a class of this project only when App is this project's own name, never a library's or another project's
+      if (scope.project) for (const [k, line] of v.qtypes) {
+        const dot = k.indexOf('.');
+        if (k.slice(0, dot) !== scope.project) continue;
+        const t = unique(scope.types.get(k.slice(dot + 1)));
+        if (t && t.kind !== 'module') hit(t, t.name, line);
+      }
       for (const [l, line] of v.bare) {
-        if (l.length < 3) continue;
         const t = unique(scope.types.get(l));
         if (t) {
           const shadowed = v.declared.has(l);
-          // a form (or a class with a predeclared instance) is a name on its own; a module name needs its dot
-          if (t.kind === 'module' ? v.qual.has(l) : (t.predeclared && !shadowed)) hit(t, t.name, line);
+          // a form (or a class with a predeclared instance) is a name on its own; a module name needs its dot; a name the file declares is its own
+          if (!shadowed && (t.kind === 'module' ? v.qual.has(l) : t.predeclared)) hit(t, t.name, line);
           continue;
         }
         if (v.declared.has(l)) continue;
