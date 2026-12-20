@@ -7,7 +7,7 @@ import { lib, makeProject, run, cleanup, readGraph, writeJson, readJson } from '
 
 const { extract } = await lib('extract.mjs');
 const { stripVb6, looksLikeVb6, notVb6 } = await lib('vb6.mjs');
-const { findIssues } = await lib('health.mjs');
+const { findIssues, maskSecrets } = await lib('health.mjs');
 const { classify } = await lib('common.mjs');
 
 const crlf = (lines) => lines.join('\r\n') + '\r\n';
@@ -556,6 +556,102 @@ test('VB6: a short literal before a connection string on the same line does not 
   assert.equal(two.length, 1);
   assert.equal(two[0].line, 2);
   assert.ok(!JSON.stringify(one).includes('Sup3rS3cret'));
+});
+
+test('VB6: a connection string built from literals joined with & or + (and line continuations) is read as one string', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const what = 'a database password inside a connection string';
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & "PWD=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" + "PWD=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;" & "UID=sa;" & "PWD=Sup3rS3cret!" & ";"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "Provider=SQLOLEDB;" & _\r\n "Data Source=db1;" & _\r\n "Password=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" _\r\n   & "PWD=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=" & "Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=Sup3r" & _\r\n   "S3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & "PWD=Sup3rS3cret!"')[0].what, what);
+  // one finding, on the line that holds the password
+  assert.equal(issues('x = 1\r\ncn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!"')[0].line, 3);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" _\r\n   & "PWD=Sup3rS3cret!"')[0].line, 2);
+  assert.equal(issues('x = 1\r\ncn = "DSN=orders;UID=sa;PWD=" & _\r\n   "Sup3rS3cret!"')[0].line, 3);
+  // must stay quiet (variables, other statements, unrelated literals)
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & "PWD=" & sPwd').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=" & sPwd & ";x=1"').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=" & _\r\n   sPwd').length, 0);
+  assert.equal(issues('a = "DSN=orders;UID=sa;"\r\nb = "PWD=Sup3rS3cret!"').length, 0);
+  assert.equal(issues('a = "DSN=orders;UID=sa;" : b = "PWD=Sup3rS3cret!"').length, 0);
+  assert.equal(issues('Foo "DSN=orders;UID=sa;", "PWD=Sup3rS3cret!"').length, 0);
+  assert.equal(issues('cn = "DSN=x;UID=sa;" & sPart & "PWD=Sup3rS3cret!"').length, 0);
+  assert.equal(issues("' cn = \"DSN=orders;UID=sa;\" & \"PWD=Sup3rS3cret!\"").length, 0);
+  // the password is never shown, and maskSecrets hides it even on a continuation line
+  const found = issues('cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!"');
+  assert.ok(!JSON.stringify(found).includes('Sup3rS3cret'));
+  for (const src of [
+    'cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!"',
+    'cn = "DSN=orders;UID=sa;" _\r\n   & "PWD=Sup3rS3cret!"',
+    'cn = "DSN=orders;UID=sa;PWD=Sup3r" & _\r\n   "S3cret!"',
+    'cn = "DSN=orders;UID=sa;PWD=Sup3r" & _\r\n   "S3c" & _\r\n   "ret!"',
+    'cn = "DSN=orders;UID=sa;PWD=" & _\r\n   "Sup3rS3cret!"',
+    'cn = "DSN=orders;UID=sa;" & "PWD=Sup3rS3cret!"',
+  ]) assert.ok(!/Sup3r|S3c|ret!/.test(maskSecrets(src, vb6File)), src);
+});
+
+test('VB6: a quoted connection string password (PWD=""x;y"" or PWD=\'x;y\') is read whole, found and hidden', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  // wanted 1
+  assert.equal(issues('cn = "Provider=SQLOLEDB;Password=""Sup3r;S3cret!"";Data Source=db1"').length, 1);
+  assert.equal(issues('cn = "Provider=SQLOLEDB;Data Source=db1;Password=""Sup3rS3cret!"""').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""Sup3r;S3cret!"""').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=\'Sup3r;S3cret!\'"').length, 1);
+  // quoted and joined
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & "PWD=""Sup3r;S3cret!"""').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=""Sup3r;S3cret!"""')[0].line, 2);
+  // must stay quiet
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD="""";x=1"').length, 0); // empty quoted value
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=\'\';x=1"').length, 0); // empty quoted value, single quotes
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""your password"""').length, 0); // placeholder
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""" & sPwd & """"').length, 0); // built at run time
+  // a single-quoted value is judged as a whole: the part before the ";" alone ('abc) is too short to be a password
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=\'abc;Sup3rS3cret!\'"').length, 1);
+  // unquoted passwords and the Jet one are read as before
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=Sup3rS3cret!;x=1"').length, 1);
+  assert.equal(issues('cn = "Provider=Microsoft.Jet.OLEDB.4.0;Data Source=a.mdb;Jet OLEDB:Database Password=hunter2secret"').length, 1);
+  // never shown, always hidden
+  const quoted = 'cn = "Provider=SQLOLEDB;Password=""Sup3r;S3cret!"";Data Source=db1"';
+  assert.ok(!/Sup3r|S3cret/.test(JSON.stringify(issues(quoted))));
+  assert.ok(!/Sup3r|S3cret/.test(maskSecrets(quoted, vb6File)));
+  for (const src of [
+    'cn = "DSN=orders;UID=sa;PWD=""Sup3r;S3cret!"""',
+    'cn = "DSN=orders;UID=sa;PWD=\'Sup3r;S3cret!\'"',
+    'cn = "DSN=orders;UID=sa;" & "PWD=""Sup3r;S3cret!"""',
+    'cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=""Sup3r;S3cret!"""',
+  ]) assert.ok(!/Sup3r|S3cret/.test(maskSecrets(src, vb6File)), src);
+});
+
+test('VB6: joined literals keep every password found, even two in one run, a long run, or one with an apostrophe', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  // two connection strings chained together: both passwords are found and hidden
+  const two = 'a = "DSN=a;UID=sa;PWD=Sup3rS3cret!" & _\r\n "DSN=b;UID=sa;PWD=Hunter2xyzzy!"';
+  assert.deepEqual(issues(two).map((i) => i.line), [1, 2]);
+  assert.ok(!/Sup3r|Hunter2/.test(maskSecrets(two, vb6File)));
+  // a connection string chained to more than 600 characters of other text is read literal by literal, as before
+  const long = 'a = "' + 'x'.repeat(590) + '" & _\r\n "DSN=a;UID=sa;PWD=Sup3rS3cret!"';
+  assert.deepEqual(issues(long).map((i) => i.line), [2]);
+  assert.ok(!/Sup3r/.test(maskSecrets(long, vb6File)));
+  // a password with an apostrophe in it is hidden on its continuation line too
+  for (const src of ['cn = "DSN=orders;UID=sa;PWD=Sup3r" & _\r\n "S3c\'ret!"', 'cn = "DSN=orders;UID=sa;PWD=\'Sup3r" & _\r\n ";S3cret!\'"']) {
+    assert.equal(issues(src).length, 1, src);
+    assert.ok(!/Sup3r|S3c|ret!/.test(maskSecrets(src, vb6File)), src);
+  }
+});
+
+test('VB6: very long joined connection strings are read in linear time', () => {
+  const t0 = Date.now();
+  const chain = 'x = ' + '"Server=a;" & '.repeat(30000) + '"z"';
+  const lines = 'x = "Server=a;" & _\r\n' + ' "Server=a;" & _\r\n'.repeat(100000) + ' "z"';
+  assert.equal(findIssues(chain, vb6File).filter((i) => i.k === 'secret').length, 0);
+  assert.equal(findIssues(lines, vb6File).filter((i) => i.k === 'secret').length, 0);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {

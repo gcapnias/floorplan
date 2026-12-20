@@ -89,7 +89,14 @@ const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amq
 // ends at ";", so a long line of look-alikes can't make every match scan to its end.
 // the settings of a connection string, for a quoted VB6 string that holds one, and its password
 const VB_CONN_HINT = /\b(?:Provider|Driver|DSN|Server|Data Source|Initial Catalog|UID|User ID)\s*=/i;
-const VB_CONN_PASSWORD = /(?:^|;)[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"\n]{1,200})/i;
+// the value is quoted ("a;b" or 'a;b': the only way to put a ";" in it) or runs to the next ";" or quote
+const VB_CONN_PASSWORD = /(?:^|;)[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^;"\n]{1,200}))/gid;
+// a Visual Basic 6 string literal ("" is an escaped quote; a literal ends at the end of the line), and a run of them joined
+// with & or + (each operator may have a " _" line continuation before or after it). Needing an operator between two
+// literals keeps the run regex linear on a hostile file.
+const VB_LIT = String.raw`"(?:[^"\r\n]|"")*"`;
+const VB_LITS = new RegExp(VB_LIT, 'g');
+const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n)?[ \t]*[&+][ \t]*(?:_[ \t]*\r?\n)?[ \t]*${VB_LIT})*`, 'g');
 const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
 const ADO_LOCAL_HOST = /^(\(localdb\)|\(local\)|\.)$/i;
@@ -234,7 +241,7 @@ function notAnAssignment(m, text, sqlish) {
   return sqlish && !q && /^password$/i.test(name) && /^[A-Za-z_]\w*$/.test(value) && /^\s*:["']/.test(whole.slice(name.length));
 }
 
-function findSecrets(src, f, out) {
+function findSecrets(src, f, out, maskLines) {
   const at = lineIndex(src);
   const isTest = TEST_FILE.test(f.path) || EXAMPLE_FILE.test(f.path);
   const seenLines = new Set();
@@ -270,15 +277,28 @@ function findSecrets(src, f, out) {
     }
     // VB6 builds connection strings in quotes, with the password anywhere in them ("DSN=x;UID=sa;PWD=…", "Provider=…;Password=…;Data Source=…")
     if (f.lang === 'vb6') {
-      // read every literal on the line as a unit (two quotes in a row are an escaped quote, and a literal ends at the end of the line), then keep the 8..600 long ones:
-      // a short literal like "ok" must not shift the pairing of the quotes after it
-      for (const lit of code.matchAll(/"(?:[^"\r\n]|"")*"/g)) {
-        const body = lit[0].slice(1, -1);
-        if (body.length < 8 || body.length > 600 || !VB_CONN_HINT.test(body)) continue;
-        const m = VB_CONN_PASSWORD.exec(body);
-        const pw = m?.[1].trim();
-        if (!pw || PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
-        add(at(lit.index), { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
+      // read each run of joined literals as one string (the decoded bodies, one after the other), then keep the 8..600 long ones:
+      // a short literal like "ok" must not shift the pairing of the quotes after it. A run that is longer than that is read
+      // literal by literal, as a lone literal always was, so chaining a connection string to long text never hides it.
+      for (const run of code.matchAll(VB_JOINED)) {
+        const lits = [...run[0].matchAll(VB_LITS)].map((lit) => ({ text: lit[0].slice(1, -1).replace(/""/g, '"'), line: at(run.index + lit.index) }));
+        const whole = lits.reduce((n, l) => n + l.text.length, 0);
+        for (const parts of whole <= 600 ? [lits] : lits.map((l) => [l])) {
+          const body = parts.map((l) => l.text).join('');
+          if (body.length < 8 || body.length > 600 || !VB_CONN_HINT.test(body)) continue;
+          // every password in it (one string can hold two connection strings: "…PWD=a" & _ "…PWD=b")
+          for (const m of body.matchAll(VB_CONN_PASSWORD)) {
+            const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits
+            const pw = (m[1] ?? m[2] ?? m[3]).trim();
+            if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
+            // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
+            let from = 0;
+            const held = [];
+            for (const l of parts) { if (from < g[1] && from + l.text.length > g[0]) held.push(l.line); from += l.text.length; }
+            for (const line of held.slice(1)) maskLines?.add(line);
+            add(held[0], { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
+          }
+        }
       }
     }
     for (const m of src.matchAll(DB_URL)) {
@@ -347,12 +367,16 @@ export function maskSecrets(src, file) {
   if (prose) out = out.replace(BARE_RANDOM, (v) => looksGenerated(v) ? HIDDEN : v);
   // and the lines Health itself flags (config files may leave values unquoted)
   const flagged = [];
-  try { findSecrets(out, { path: where.path || '', lang: where.lang, category: where.category }, flagged); } catch {}
+  const more = new Set(); // a connection-string password that runs over several lines of joined literals hides on each of them
+  try { findSecrets(out, { path: where.path || '', lang: where.lang, category: where.category }, flagged, more); } catch {}
   if (!flagged.length) return out;
   const lines = out.split('\n');
-  for (const { line } of flagged) {
+  for (const line of [...flagged.map((x) => x.line), ...more]) {
     const i = line - 1;
     if (lines[i] == null || lines[i].includes(HIDDEN)) continue;
+    // (a VB6 literal ends at its closing quote even when the password holds an apostrophe, so read VB6 lines by literal)
+    const vb = where.lang === 'vb6' ? lines[i].replace(VB_LITS, `"${HIDDEN}"`) : lines[i];
+    if (vb !== lines[i]) { lines[i] = vb; continue; }
     lines[i] = lines[i].replace(/(["'`])[^"'`\n]*\1/g, `$1${HIDDEN}$1`).replace(/^(\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*[:=]\s*)([^\s#'"`].*)$/, `$1${HIDDEN}`);
   }
   return lines.join('\n');
