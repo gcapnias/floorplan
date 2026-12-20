@@ -392,7 +392,12 @@ export function extractVb6(src, filePath) {
       const word = /^(?:(?:Public|Private|Global)\s+)?(Declare|Event|Enum|Type)\b/i.exec(text)[1].toLowerCase();
       const priv = /^private$/i.test(def[1] || '');
       symbols.push({ name: def[2], kind: { declare: 'function', event: 'event', enum: 'enum', type: 'type' }[word], line, ...(priv ? { private: true } : {}) });
-      if (word !== 'event') declared.add(def[2].toLowerCase());
+      declared.add(def[2].toLowerCase());
+      // the parameters of an Event or a Declare are names of the file too; the first "(" after the name opens them
+      if (word === 'event' || word === 'declare') {
+        const open = text.indexOf('(', def[0].length);
+        if (open >= 0) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
+      }
       if (!priv && kind === 'module' && word !== 'event') pub.push(def[2]);
       if (word === 'enum') block = { enum: true, pub: !priv && kind === 'module' };
       else if (word === 'type') block = { enum: false };
