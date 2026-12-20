@@ -105,6 +105,8 @@ const LANG_BY_EXT = {
   '.sql': 'sql', '.tf': 'terraform', '.proto': 'protobuf', '.graphql': 'graphql', '.gql': 'graphql',
   '.css': 'css', '.scss': 'css', '.sass': 'css', '.less': 'css',
   '.html': 'html', '.htm': 'html', '.ejs': 'html', '.hbs': 'html', '.jinja': 'html', '.j2': 'html', '.njk': 'html',
+  // Visual Basic 6's plain-text files; its binary companions (.frx .ctx .dsx .pgx .dox .ocx) stay non-code (lib/vb6.mjs)
+  '.vbp': 'vb6', '.vbg': 'vb6', '.frm': 'vb6', '.cls': 'vb6', '.bas': 'vb6', '.ctl': 'vb6', '.dsr': 'vb6', '.pag': 'vb6', '.dob': 'vb6',
 };
 const THEME_JSON = /^(templates\/(customers\/|metaobject\/)?[^/]+|sections\/[^/]+|config\/settings_data)\.json$/;
 const THEME_FILE = 'layout/theme.liquid';

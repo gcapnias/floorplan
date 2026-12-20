@@ -529,6 +529,12 @@ export function createResolver(root, files) {
     return { external: imp.spec.split('.').slice(0, 2).join('.'), eco: 'nuget' };
   };
 
+  // ---- Visual Basic 6 ----
+  // The COM libraries and controls a project, form or control names. (Links between VB6 files are by name, not by
+  // import: lib/vb6.mjs.) The type library every project carries and the runtime are built in.
+  const VB6_BUILTIN = new Set(['stdole2.tlb', 'stdole32.tlb', 'stdole.tlb', 'msvbvm60.dll', 'vb6.olb', 'vba6.dll']);
+  const resolveVb6 = (imp) => (imp.kind !== 'com' ? { unresolved: true } : VB6_BUILTIN.has(imp.spec) ? { builtin: true } : { external: imp.spec, eco: 'com' });
+
   // ---- generic relative (C, Ruby, PHP, CSS) ----
   const byBasename = new Map();
   for (const f of files) { const b = P.basename(f.path); byBasename.set(b, byBasename.has(b) ? null : f.path); }
@@ -615,6 +621,7 @@ export function createResolver(root, files) {
       case 'java': case 'kotlin': case 'scala': case 'groovy': return resolveJvm(file, imp);
       case 'swift': return resolveSwift(file, imp);
       case 'csharp': return resolveCs(file, imp);
+      case 'vb6': return resolveVb6(imp);
       case 'ruby': return resolveRelative(file.path, imp.spec, ['.rb']);
       case 'php': return resolvePhp(file.path, imp, file.repo);
       case 'liquid': return resolveLiquid(file.path, imp);

@@ -20,6 +20,7 @@ import { resolveRoutes, matchCalls, matchWayfinder, inertiaLinks } from './lib/r
 import { nuxtAutoImports } from './lib/nuxt.mjs';
 import { serverlessRoutes } from './lib/serverless.mjs';
 import { edgeFunctionRoutes } from './lib/supabase-functions.mjs';
+import { vb6Links, notVb6, AMBIGUOUS_EXT } from './lib/vb6.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const unattended = unattendedMode(args);
@@ -91,6 +92,8 @@ for (const { path: p, repo } of fileList) {
     let src;
     try { src = fs.readFileSync(abs, 'utf8'); } catch { src = ''; }
     if (src.includes('\u0000')) { f.category = 'asset'; files.push(f); continue; }
+    // .cls and .bas are also Apex, LaTeX and plain BASIC files: only VB6 looking ones are read as VB6
+    if (lang === 'vb6' && AMBIGUOUS_EXT.test(p) && notVb6(src)) { f.category = 'other'; f.lang = null; files.push(f); continue; }
     f.loc = src.split('\n').filter((l) => l.trim()).length;
     if (category === 'code' && src.length) {
       try { Object.assign(f, extract(src, lang, p)); } catch (e) { f.extractError = String(e.message || e); }
@@ -158,6 +161,9 @@ for (const f of files) {
 // Nuxt's auto-imports: components and composables a file uses with no import line (lib/nuxt.mjs)
 const nuxt = nuxtAutoImports(root, files);
 for (const e of nuxt.edges) edges.push(e);
+// Visual Basic 6: a project lists its files, and files use each other by class, form and module name (lib/vb6.mjs)
+const vb6 = vb6Links(files);
+for (const e of vb6.edges) edges.push(e);
 // merge duplicate edges (same from/to)
 const edgeMap = new Map();
 for (const e of edges) {
@@ -217,12 +223,13 @@ const scan = {
     ...(f.screens ? { screens: f.screens } : {}),
     ...(f.triggers ? { triggers: f.triggers } : {}),
   })),
-  edges: [...edgeMap.values()].map(({ from, to, names, count, dynamic }) => ({ from, to, ...(names.length ? { names } : {}), ...(count > 1 ? { count } : {}), ...(dynamic ? { dynamic } : {}) })),
+  edges: [...edgeMap.values()].map(({ from, to, names, count, dynamic, via }) => ({ from, to, ...(names.length ? { names } : {}), ...(count > 1 ? { count } : {}), ...(dynamic ? { dynamic } : {}), ...(via ? { via } : {}) })),
   externals: [...externals.values()].map((e) => ({ id: `${e.eco}:${e.name}`, eco: e.eco, name: e.name, imports: e.count, files: e.files.size })),
   extEdges: dedupeExt(extEdges),
   routes,
   http,
   hosts,
+  ...(vb6.projects.length ? { vb6: { projects: vb6.projects, unlisted: vb6.unlisted } } : {}),
 };
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(scan));
@@ -299,7 +306,7 @@ line();
 
 // entrypoint candidates
 const ENTRY = /(^|\/)(main|index|app|server|cli|manage|wsgi|asgi|__main__|program|lib)\.(py|ts|tsx|js|mjs|go|rs|java|kt|cs|rb)$|(^|\/)app\/(page|layout)\.(t|j)sx?$|(^|\/)cmd\/[^/]+\/main\.go$|(^|\/)Dockerfile[^/]*$|(^|\/)(docker-compose|compose)\.ya?ml$|(^|\/)(cloudbuild|serverless|vercel|netlify|fly|render|app)\.(ya?ml|json|toml)$/i;
-const entries = scan.files.filter((f) => ENTRY.test(f.path) && f.path.split('/').length <= 5).map((f) => f.path);
+const entries = [...new Set([...scan.files.filter((f) => ENTRY.test(f.path) && f.path.split('/').length <= 5).map((f) => f.path), ...vb6.entries])];
 line(`ENTRYPOINT / DEPLOY CANDIDATES (${entries.length})`);
 for (const e of entries.slice(0, 30)) line(`  ${e}`);
 if (entries.length > 30) line(`  … ${entries.length - 30} more`);
@@ -325,6 +332,19 @@ for (const a of nuxt.apps) {
   line(`NUXT  ${a.dir}: ${a.files} file(s) linked to the components and composables they use without importing them (${a.links} links), ${a.source === '.nuxt'
     ? 'from .nuxt/components.d.ts and .nuxt/imports.d.ts'
     : `${a.source === 'mixed' ? 'partly ' : ''}from Nuxt's folder conventions (components/, composables/, utils/), since .nuxt/ has no ${a.source === 'mixed' ? 'complete ' : ''}name lists until the app has been built or started once`}`);
+  line();
+}
+
+// Visual Basic 6: its projects, where they start, and the source files no project lists
+if (vb6.projects.length || scan.files.some((f) => f.lang === 'vb6')) {
+  const sources = scan.files.filter((f) => f.lang === 'vb6' && !/\.(vbp|vbg)$/i.test(f.path)).length;
+  const byName = vb6.edges.filter((e) => e.via !== 'project').length;
+  line(`VB6  ${vb6.projects.length} project(s), ${sources} source file(s), ${byName} links between files by class, form and module name (names are matched inside each project; a project's own file list adds ${vb6.edges.length - byName} more)`);
+  for (const p of vb6.projects.slice(0, 12)) {
+    line(`  ${p.path}  ${p.type || 'project'}  ${p.files} file(s), starts at ${p.startup || '?'}${p.startupFile ? ` (${p.startupFile})` : ''}${p.missing.length ? `; lists ${p.missing.length} file(s) that aren't there: ${p.missing.slice(0, 3).join(', ')}` : ''}`);
+  }
+  if (vb6.projects.length > 12) line(`  … ${vb6.projects.length - 12} more`);
+  if (vb6.unlisted.length) line(`  NOT IN ANY PROJECT ${vb6.unlisted.length} (not compiled into one; they may use the project's files, but none of its files use them): ${vb6.unlisted.slice(0, 12).join(', ')}${vb6.unlisted.length > 12 ? ' …' : ''}`);
   line();
 }
 

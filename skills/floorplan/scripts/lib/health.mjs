@@ -87,7 +87,10 @@ const JWT = /(?<![A-Za-z0-9_\-.])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[
 const DB_URL = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)(?:\+\w+)?:\/\/([^:\s\/'"@]{1,200}):([^@\s'"]{1,200})@([^\/\s'":?,]+)/g;
 // .NET-style connection strings: "Server=db.example.com;User Id=app;Password=…;". Each part is bounded and
 // ends at ";", so a long line of look-alikes can't make every match scan to its end.
-const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
+// the settings of a connection string, for a quoted VB6 string that holds one, and its password
+const VB_CONN_HINT = /\b(?:Provider|Driver|DSN|Server|Data Source|Initial Catalog|UID|User ID)\s*=/i;
+const VB_CONN_PASSWORD = /(?:^|;)[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"\n]{1,200})/i;
+const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
 const ADO_LOCAL_HOST = /^(\(localdb\)|\(local\)|\.)$/i;
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|db|postgres|mysql|redis|mongo|database|host\.docker\.internal)$/i;
@@ -254,13 +257,26 @@ function findSecrets(src, f, out) {
       if (payload?.role !== 'service_role') continue; // "anon" keys are public by design
       add(at(m.index), { what: 'a Supabase service-role key (full access to your database, skipping all security rules)', svc: 'Supabase', sev: 'high', hint: mask(m[0]) });
     }
-    for (const m of src.matchAll(ADO_CONN)) {
+    // Visual Basic 6 comment lines hold no live secrets (a commented-out connection string is still a leak in the repo, but the
+    // line is dead code, and the same rule skips commented-out assignments below), so the connection-string check reads the code only
+    const code = f.lang === 'vb6' ? src.replace(/^[ \t]*(?:'|rem\b).*$/gim, (c) => ' '.repeat(c.length)) : src;
+    for (const m of code.matchAll(ADO_CONN)) {
       const host = (/(?:Server|Host|Data Source|Address|Addr)\s*=\s*(?:tcp:)?([^;,"'\s]+)/i.exec(m[0])?.[1] || '').split(/[:\\]/)[0];
       const pw = m[1].trim();
       // the same rules as any other password: variables ($(DbPassword), %DB_PASSWORD%), C# interpolation
       // ({password}), placeholders and made-up words aren't secrets
       if (LOCAL_HOST.test(host) || ADO_LOCAL_HOST.test(host) || PLACEHOLDER.test(pw) || /^[:$%{<]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
       add(at(m.index), { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
+    }
+    // VB6 builds connection strings in quotes, with the password anywhere in them ("DSN=x;UID=sa;PWD=…", "Provider=…;Password=…;Data Source=…")
+    if (f.lang === 'vb6') {
+      for (const lit of code.matchAll(/"([^"\n]{8,600})"/g)) {
+        if (!VB_CONN_HINT.test(lit[1])) continue;
+        const m = VB_CONN_PASSWORD.exec(lit[1]);
+        const pw = m?.[1].trim();
+        if (!pw || PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
+        add(at(lit.index), { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
+      }
     }
     for (const m of src.matchAll(DB_URL)) {
       const [, user, pw, host] = m;
@@ -280,7 +296,7 @@ function findSecrets(src, f, out) {
   const sqlish = ['shell', 'sql'].includes(f.lang) || /\.(sh|bash|sql|psql)$/i.test(f.path);
   lines.forEach((text, i) => {
     // (in SQL, and in the SQL a shell script hands to psql, a line starting with -- is a comment)
-    if (text.length > 400 || ENV_LOOKUP.test(text) || PUBLIC_TOKEN_LINE.test(text) || inDoc.has(i + 1) || /^\s*(#|\/\/|\*|\/\*|<!--)/.test(text) || (sqlish && /^\s*--\s/.test(text))) return;
+    if (text.length > 400 || ENV_LOOKUP.test(text) || PUBLIC_TOKEN_LINE.test(text) || inDoc.has(i + 1) || /^\s*(#|\/\/|\*|\/\*|<!--)/.test(text) || (f.lang === 'vb6' && /^\s*(?:'|rem\b)/i.test(text)) || (sqlish && /^\s*--\s/.test(text))) return;
     const pairs = [...text.matchAll(quoted)].filter((m) => !notAnAssignment(m, text, sqlish)).map((m) => [m[2], m[4]]);
     if (!pairs.length && (f.category === 'config' && CONFIG_LANGS.has(f.lang))) { const u = unquoted.exec(text); if (u) pairs.push([u[1], u[2]]); }
     for (const [name, value] of pairs) {
@@ -1318,6 +1334,8 @@ export function findIssues(src, f) {
   else if (['typescript', 'javascript'].includes(f.lang)) jsRoutes(src, f, out);
   else if (f.lang === 'csharp' && !TEST_FILE.test(f.path)) csRoutes(src, f, out, SIGNATURE_CHECK);
   else if (f.lang === 'php') phpChecks(src, f, out);
+  // a Visual Basic 6 project or group file is what builds the program: nothing imports it
+  if (f.lang === 'vb6' && /\.vb[pg]$/i.test(f.path)) out.push({ k: 'runnable' });
   // run directly or registered by name (so "nothing imports it" doesn't mean unused)
   if (/^#!|if\s+__name__\s*==\s*['"]__main__['"]|@(?:\w+\.)*(?:task|shared_task|command|group|receiver|scheduled_job|on_event|listener|hookimpl|periodic_task|cli\.command)\b|require\.main\s*===\s*module|import\.meta\.main/m.test(src)) out.push({ k: 'runnable' });
   // a frontend calling a fixed localhost address (breaks once deployed)
@@ -1352,7 +1370,7 @@ const NOT_USED_KINDS = new Set(['test', 'script', 'infra', 'config', 'worker', '
 const SPECIAL_FILE = /(^|\/)(index|main|app|server|cli|manage|wsgi|asgi|__init__|__main__|conftest|setup|config|settings|env|middleware|instrumentation|layout|page|route|loading|error|not-found|template|default|global-error|sitemap|robots|manifest|opengraph-image|twitter-image|icon|apple-icon|_app|_document|_error|404|500|models|admin|apps|views|urls|signals|tasks|forms|serializers|celery|gunicorn\.conf|vite-env\.d|worker|sw|service-worker)\.[a-z]+$|\.d\.ts$|\.config\.[a-z]+$|\.stories\.|(^|\/)(pages|migrations|alembic|versions|scripts|bin|tools|seeds?|fixtures?|examples?|docs?|public|static|templates|\.github|e2e|cypress|playwright)\//i;
 // A comment saying a tool opens this file by name, or that it's generated: not leftover code, whatever imports it
 const LOADED_BY_NAME = /^\s*(?:\/\/|\/?\*|#|<!--|"""|''')[^\n]*(?:\b(?:cli|tool|tooling|framework|runner|bundler|build|compiler|plugin|sdk|script)\b[^\n]*\b(?:reads?|loads?|imports?|runs?|executes?|opens?|requires?|picks? up)\b[^\n]*\b(?:this file|directly|by name|by path|at runtime)\b|\bthis file is (?:read|loaded|imported|run|executed|required|used|picked up)\b[^\n]*\b(?:by|directly|at runtime)\b|\bthis (?:file|code) (?:is|was) (?:auto-?)?generated\b|@generated\b|\b(?:auto-?)?generated (?:file|code)\b|\bcode generated by\b|\bdo not (?:edit|modify|delete|remove) (?:this|it)\b)/im;
-const USED_LANGS = new Set(['typescript', 'javascript', 'python', 'vue', 'svelte', 'astro', 'liquid']);
+const USED_LANGS = new Set(['typescript', 'javascript', 'python', 'vue', 'svelte', 'astro', 'liquid', 'vb6']);
 const plural = (n, w, ws) => `${n} ${n === 1 ? w : ws || w + 's'}`;
 
 /** How a fix prompt names a check: a FastAPI alias parameter, a Python decorator, a C# attribute, or as written. */

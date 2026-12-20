@@ -1,0 +1,399 @@
+// Visual Basic 6 (the plain-text files only): projects list their files, and files use each other by class,
+// form and module name. Fixtures are small, self-written and CRLF like the real thing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { lib, makeProject, run, cleanup, readGraph, writeJson, readJson } from './helpers.mjs';
+
+const { extract } = await lib('extract.mjs');
+const { stripVb6, looksLikeVb6, notVb6 } = await lib('vb6.mjs');
+const { findIssues } = await lib('health.mjs');
+const { classify } = await lib('common.mjs');
+
+const crlf = (lines) => lines.join('\r\n') + '\r\n';
+const scanOut = (files) => {
+  const root = makeProject(files);
+  try {
+    const out = run('scan.mjs', root);
+    return { scan: readJson(path.join(root, 'floorplan', '.cache', 'scan.json')), out };
+  } finally { cleanup(root); }
+};
+const scanOf = (files) => scanOut(files).scan;
+const linksOf = (scan) => scan.edges.filter((e) => e.via !== 'project').map((e) => `${e.from} -> ${e.to}`).sort();
+const file = (scan, p) => scan.files.find((f) => f.path === p);
+const vb6File = { path: 'mod/Db.bas', lang: 'vb6', category: 'code' };
+
+// ---------- classification and lines of code ----------
+
+test('VB6: its text files are code with lang vb6, and its binary companions are not', () => {
+  for (const f of ['a.bas', 'a.cls', 'a.frm', 'a.ctl', 'a.dsr', 'a.pag', 'a.dob', 'a.vbp', 'a.vbg', 'A.FRM']) {
+    assert.deepEqual(classify(f, {}), { category: 'code', lang: 'vb6' }, f);
+  }
+  for (const f of ['a.frx', 'a.ctx', 'a.ocx', 'a.dll', 'a.vbw']) assert.notEqual(classify(f, {}).lang, 'vb6', f);
+});
+
+const FORM = crlf([
+  'VERSION 5.00',
+  'Object = "{831FDD16-0C5C-11D2-A9FC-0000F8754DA1}#2.0#0"; "MSCOMCTL.OCX"',
+  'Begin VB.Form frmMain',
+  '   Caption         =   "Main"',
+  '   Begin VB.CommandButton cmdGo',
+  '      Caption         =   "Go"',
+  '   End',
+  'End',
+  'Attribute VB_Name = "frmMain"',
+  'Attribute VB_GlobalNameSpace = False',
+  'Attribute VB_PredeclaredId = True',
+  'Option Explicit',
+  '',
+  "' Starts the work.",
+  'Private Sub cmdGo_Click()',
+  '    Call DoWork',
+  'End Sub',
+]);
+
+test('VB6: the designer block and Attribute lines are not lines of code', () => {
+  const f = file(scanOf({ 'frmMain.frm': FORM }), 'frmMain.frm');
+  assert.equal(f.category, 'code');
+  assert.equal(f.lang, 'vb6');
+  assert.equal(f.loc, 5); // Option Explicit, the comment, Sub, Call, End Sub
+});
+
+test('VB6: Windows-1253 (Greek) text is read as code, not mistaken for a binary file', () => {
+  const greek = Buffer.concat([
+    Buffer.from('Attribute VB_Name = "modGreek"\r\nOption Explicit\r\n\' '),
+    Buffer.from([0xc1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7]), // Greek letters in cp1253, invalid as utf-8
+    Buffer.from('\r\nPublic Function Title() As String\r\n    Title = "'),
+    Buffer.from([0xd0, 0xe1, 0xf1, 0xe1, 0xe4, 0xe5, 0xe9, 0xe3, 0xec, 0xe1]),
+    Buffer.from('"\r\nEnd Function\r\n'),
+  ]);
+  const f = file(scanOf({ 'modGreek.bas': greek }), 'modGreek.bas');
+  assert.equal(f.category, 'code');
+  assert.equal(f.lang, 'vb6');
+  assert.equal(f.loc, 5);
+  assert.ok(f.symbols.some((s) => s.name === 'Title' && s.kind === 'function'));
+});
+
+test('VB6: a .cls or .bas that is another language is not read as VB6', () => {
+  assert.ok(looksLikeVb6('Attribute VB_Name = "X"\r\nOption Explicit'));
+  assert.ok(looksLikeVb6('Public Sub Go()\r\nEnd Sub'));
+  assert.ok(!looksLikeVb6('public with sharing class Invoice {\n  public void go() {}\n}'));
+  assert.ok(!looksLikeVb6('\\ProvidesClass{report}\n\\LoadClass{article}'));
+  assert.ok(!notVb6('Public foo'), 'a tiny VB6 file is still VB6');
+  assert.ok(notVb6('public with sharing class Invoice {\n  public void go() {}\n}'));
+  assert.equal(file(scanOf({ 'tiny.bas': 'Public foo\r\n' }), 'tiny.bas').lang, 'vb6');
+  const scan = scanOf({ 'force/Invoice.cls': 'public with sharing class Invoice {\n  public void go() {}\n}\n', 'doc/report.cls': '\\ProvidesClass{report}\n\\LoadClass{article}\n' });
+  assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6'), []);
+});
+
+// ---------- stripping comments and strings ----------
+
+test('VB6: comments, Rem lines and string contents are blanked, and nothing shifts', () => {
+  const src = [
+    'x = "it said ""CMsg"" here" \' New CMsg',
+    'Rem As CMsg',
+    'y = 1 : Rem As Other',
+    'z = Foo(name:="Quoted")',
+    'Dim r As Remote',
+    'Print "unclosed',
+  ].join('\r\n');
+  const out = stripVb6(src);
+  assert.equal(out.length, src.length);
+  assert.ok(!/CMsg|Other|Quoted|unclosed/.test(out), out);
+  assert.match(out, /Dim r As Remote/); // `Rem` at the start of a word is a name, not a comment
+  assert.match(out, /Foo\(name:=/);
+  assert.deepEqual(out.split('\r\n').map((l) => l.length), src.split('\r\n').map((l) => l.length));
+});
+
+// ---------- definitions ----------
+
+const MODULE = crlf([
+  'Attribute VB_Name = "modUtil"',
+  'Option Explicit',
+  '',
+  "' Formats a name for the title bar.",
+  "' Keeps it short.",
+  'Public Function FormatName(ByVal s As String) As String',
+  '    FormatName = Trim(s)',
+  'End Function',
+  'Private Sub Helper()',
+  'End Sub',
+  'Public Property Get Count() As Long',
+  'End Property',
+  'Public Property Let Count(ByVal v As Long)',
+  'End Property',
+  'Public Event Done(ByVal ok As Boolean)',
+  'Public Enum Mode',
+  '    modeFast = 1',
+  '    modeSlow',
+  'End Enum',
+  'Private Type Point',
+  '    X As Long',
+  'End Type',
+  'Public Type Pair',
+  '    A As Long',
+  'End Type',
+  'Private Declare Function GetTickCount Lib "kernel32" () As Long',
+  'Public g_Total As Long, g_Name As String',
+  'Dim m_Hidden As Long',
+  'Public Const MAX_ITEMS = 5',
+]);
+
+test('VB6: Sub, Function, Property, Event, Enum, Type and Declare become symbols, with the module name and docs', () => {
+  const r = extract(MODULE, 'vb6', 'mod/modUtil.bas');
+  const by = Object.fromEntries(r.symbols.map((s) => [s.name, s]));
+  assert.equal(by.modUtil.kind, 'module');
+  assert.equal(by.FormatName.kind, 'function');
+  assert.equal(by.FormatName.doc, 'Formats a name for the title bar.'); // cleanDoc keeps the first sentence
+  assert.equal(by.Helper.private, true);
+  assert.equal(by.Count.kind, 'property');
+  assert.equal(r.symbols.filter((s) => s.name === 'Count').length, 1); // Get and Let are one property
+  assert.equal(by.Done.kind, 'event');
+  assert.equal(by.Mode.kind, 'enum');
+  assert.equal(by.Point.kind, 'type');
+  assert.equal(by.Point.private, true);
+  assert.equal(by.Pair.private, undefined);
+  assert.equal(by.GetTickCount.kind, 'function');
+  assert.equal(by.GetTickCount.private, true);
+  assert.equal(r.loc, 27);
+});
+
+test('VB6: a class takes its name from Attribute VB_Name, not its file name', () => {
+  const r = extract(crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "CACP127"', 'Attribute VB_Creatable = True', 'Public Sub Go()', 'End Sub']), 'vb6', 'cls/CMSG.cls');
+  assert.deepEqual(r.symbols.slice(0, 2).map((s) => [s.name, s.kind]), [['CACP127', 'class'], ['Go', 'function']]);
+  assert.equal(r.loc, 2);
+});
+
+test('VB6: Object lines in a form header and Reference and Object lines in a project are COM packages', () => {
+  const form = extract(FORM, 'vb6', 'frmMain.frm');
+  assert.deepEqual(form.imports.map((i) => [i.spec, i.kind]), [['mscomctl.ocx', 'com']]);
+  const vbp = extract(crlf([
+    'Type=Exe',
+    'Reference=*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#..\\..\\WINDOWS\\system32\\stdole2.tlb#OLE Automation',
+    'Reference=*\\G{420B2830-E718-11CF-893D-00A0C9054228}#1.0#0#C:\\Windows\\System32\\scrrun.dll#Microsoft Scripting Runtime',
+    'Reference=*\\G{00000200-0000-0010-8000-00AA006D2EA4}#2.0#0#C:\\Program Files\\Common Files\\System\\ado\\msado26.tlb\\3#Microsoft ActiveX Data Objects 2.6 Library',
+    'Reference=*\\AOther\\Other.vbp',
+    'Object={248DD890-BB45-11CF-9ABC-0080C7E7B78D}#1.0#0; MSWINSCK.OCX',
+    'Form=frmMain.frm',
+    'Startup="frmMain"',
+    '',
+    '[MS Transaction Server]',
+    'AutoRefresh=1',
+  ]), 'vb6', 'App.vbp');
+  assert.deepEqual(vbp.imports.map((i) => i.spec), ['stdole2.tlb', 'scrrun.dll', 'msado26.tlb', 'mswinsck.ocx']);
+});
+
+// ---------- links between files ----------
+
+// Two projects, each with a Form1 and a frmMain, member paths in the wrong case, and a class whose
+// `Class=Name;` is not its file name. The second project's forms must not link to the first project's.
+const PROJECTS = {
+  'App.vbp': crlf([
+    'Type=Exe',
+    'Form=frm\\FRMMAIN.frm',
+    'Form=frm\\Form1.frm',
+    'Class=CTheMsg; Cls\\CReadyMsg.cls',
+    'Class=CLog; cls\\CLog.cls',
+    'Module=ModMain; Mod\\ModMain.bas',
+    'Module=modHelpers; mod\\modhelpers.bas',
+    'Startup="Sub Main"',
+    'Name="App"',
+  ]),
+  'frm/frmMain.frm': crlf([
+    'VERSION 5.00',
+    'Begin VB.Form frmMain',
+    'End',
+    'Attribute VB_Name = "frmMain"',
+    'Attribute VB_PredeclaredId = True',
+    'Dim m As CTheMsg',
+    'Private Sub Form_Load()',
+    '    Set m = New CTheMsg',
+    '    Call Formatted("x")',
+    '    Form1.Show',
+    '    Dim Log As String',
+    '    Log = "a"',
+    "    ' New CLog",
+    '    MsgBox "As CLog and ModMain.Boot"',
+    'End Sub',
+  ]),
+  'frm/Form1.frm': crlf(['VERSION 5.00', 'Begin VB.Form Form1', 'End', 'Attribute VB_Name = "Form1"', 'Attribute VB_PredeclaredId = True', 'Option Explicit']),
+  'cls/CReadyMsg.cls': crlf(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CTheMsg"', 'Public Sub Go()', '    modHelpers.Formatted "a"', 'End Sub']),
+  'cls/CLog.cls': crlf(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CLog"', 'Public Sub Write(ByVal Formatted As String)', '    Debug.Print Formatted', 'End Sub']),
+  'mod/ModMain.bas': crlf(['Attribute VB_Name = "ModMain"', 'Public Sub Main()', '    frmMain.Show', 'End Sub', 'Public Sub Boot()', 'End Sub']),
+  'mod/modhelpers.bas': crlf(['Attribute VB_Name = "modHelpers"', 'Public Function Formatted(s As String) As String', 'End Function', 'Public Log As Object']),
+  // a second project that reuses the names
+  'other/Other.vbp': crlf(['Type=Exe', 'Form=frmMain.frm', 'Form=Form1.frm', 'Startup="frmMain"']),
+  'other/frmMain.frm': crlf(['VERSION 5.00', 'Begin VB.Form frmMain', 'End', 'Attribute VB_Name = "frmMain"', 'Attribute VB_PredeclaredId = True', 'Private Sub Form_Load()', '    Form1.Show', 'End Sub']),
+  'other/Form1.frm': crlf(['VERSION 5.00', 'Begin VB.Form Form1', 'End', 'Attribute VB_Name = "Form1"', 'Attribute VB_PredeclaredId = True']),
+  // a class no project lists, beside the first project's files
+  'cls/CUnlisted.cls': crlf(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CUnlisted"', 'Public Sub Go()', '    Dim l As New CLog', '    modHelpers.Formatted "a"', 'End Sub']),
+};
+
+test('VB6: files link by class, form and module name, inside the project that lists them', () => {
+  const links = linksOf(scanOf(PROJECTS));
+  // wrong-case member paths, and `Class=CTheMsg;` that is not the file name
+  assert.ok(links.includes('frm/frmMain.frm -> cls/CReadyMsg.cls'), links.join('\n'));
+  assert.ok(links.includes('frm/frmMain.frm -> frm/Form1.frm'));
+  assert.ok(links.includes('frm/frmMain.frm -> mod/modhelpers.bas')); // a public function called bare
+  assert.ok(links.includes('mod/ModMain.bas -> frm/frmMain.frm')); // a form used by its name
+  assert.ok(links.includes('cls/CReadyMsg.cls -> mod/modhelpers.bas')); // Module.Procedure
+  // the second project's same-named forms link to each other, never across projects
+  assert.ok(links.includes('other/frmMain.frm -> other/Form1.frm'));
+  assert.deepEqual(links.filter((l) => l.includes('other/')), ['other/frmMain.frm -> other/Form1.frm']);
+});
+
+test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
+  const links = linksOf(scanOf(PROJECTS));
+  assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
+  assert.ok(!links.includes('frm/frmMain.frm -> mod/ModMain.bas'), 'ModMain.Boot is inside a string');
+  // CLog takes `Formatted` as a parameter, so it is not a call to modHelpers.Formatted
+  assert.ok(!links.some((l) => l.startsWith('cls/CLog.cls')), links.join('\n'));
+  // frmMain declares its own `Log`, which shadows modHelpers' public Log (the Formatted call still links)
+  const edge = scanOf(PROJECTS).edges.find((e) => e.from === 'frm/frmMain.frm' && e.to === 'mod/modhelpers.bas');
+  assert.deepEqual(edge.names, ['Formatted']);
+});
+
+test("VB6: a file no project lists may use its folder's project files, but no project file links to it", () => {
+  const { scan, out } = scanOut(PROJECTS);
+  const links = linksOf(scan);
+  assert.ok(links.includes('cls/CUnlisted.cls -> cls/CLog.cls'));
+  assert.ok(links.includes('cls/CUnlisted.cls -> mod/modhelpers.bas'));
+  assert.ok(!links.some((l) => l.endsWith('-> cls/CUnlisted.cls')));
+  assert.deepEqual(scan.vb6.unlisted, ['cls/CUnlisted.cls']);
+  assert.match(out, /NOT IN ANY PROJECT\s+1/);
+});
+
+test('VB6: a project links to the files it lists, and starts at Sub Main or at a form', () => {
+  const { scan, out } = scanOut(PROJECTS);
+  const proj = scan.edges.filter((e) => e.via === 'project').map((e) => `${e.from} -> ${e.to}`);
+  assert.ok(proj.includes('App.vbp -> frm/frmMain.frm'));
+  assert.ok(proj.includes('App.vbp -> cls/CReadyMsg.cls'));
+  assert.deepEqual(scan.vb6.projects.map((p) => [p.path, p.startupFile]).sort(), [['App.vbp', 'mod/ModMain.bas'], ['other/Other.vbp', 'other/frmMain.frm']]);
+  const entries = out.slice(out.indexOf('ENTRYPOINT'), out.indexOf('IMPORT EDGES'));
+  for (const p of ['App.vbp', 'mod/ModMain.bas', 'other/Other.vbp', 'other/frmMain.frm']) assert.ok(entries.includes(p), p);
+});
+
+test('VB6: a project that lists a missing file says so, and stdole is not an external package', () => {
+  const { scan, out } = scanOut({
+    'P.vbp': crlf(['Type=Exe', 'Reference=*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#C:\\WINDOWS\\system32\\stdole2.tlb#OLE Automation', 'Reference=*\\G{420B2830-E718-11CF-893D-00A0C9054228}#1.0#0#C:\\Windows\\System32\\scrrun.dll#Microsoft Scripting Runtime', 'Form=Gone.frm', 'Module=M; M.bas']),
+    'M.bas': 'Attribute VB_Name = "M"\r\nPublic Sub Main()\r\nEnd Sub\r\n',
+  });
+  assert.deepEqual(scan.externals.map((e) => e.id), ['com:scrrun.dll']);
+  assert.deepEqual(scan.vb6.projects[0].missing, ['Gone.frm']);
+  assert.match(out, /1 file\(s\) that aren't there: Gone\.frm/);
+});
+
+test('VB6: a name two files share inside one project is left unlinked rather than guessed', () => {
+  const links = linksOf(scanOf({
+    'P.vbp': crlf(['Type=Exe', 'Module=A; A.bas', 'Module=B; B.bas', 'Class=C; C.cls']),
+    'A.bas': 'Attribute VB_Name = "A"\r\nPublic Sub Same()\r\nEnd Sub\r\n',
+    'B.bas': 'Attribute VB_Name = "B"\r\nPublic Sub Same()\r\nEnd Sub\r\n',
+    'C.cls': 'Attribute VB_Name = "C"\r\nPublic Sub Go()\r\n    Same\r\nEnd Sub\r\n',
+  }));
+  assert.deepEqual(links, []);
+});
+
+test('VB6: a .vbg group links to its projects', () => {
+  const scan = scanOf({
+    'All.vbg': crlf(['VBGROUP 5.0', 'StartupProject=a\\A.vbp', 'Project=a\\A.vbp']),
+    'a/A.vbp': crlf(['Type=Exe', 'Module=M; M.bas']),
+    'a/M.bas': 'Attribute VB_Name = "M"\r\nPublic Sub Main()\r\nEnd Sub\r\n',
+  });
+  assert.ok(scan.edges.some((e) => e.from === 'All.vbg' && e.to === 'a/A.vbp' && e.via === 'project'));
+});
+
+// ---------- health ----------
+
+test('VB6: connection string passwords are found; a password built at run time and commented lines are not', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  assert.equal(issues('Const CN = "Provider=SQLOLEDB;Server=db1;Database=x;User Id=sa;Password=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('Const CN = "Provider=Microsoft.Jet.OLEDB.4.0;Data Source=C:\\data\\a.mdb;Jet OLEDB:Database Password=hunter2secret"').length, 1);
+  assert.equal(issues('cn = "Provider=SQLOLEDB;Server=db1;Pwd=" & sPwd & ";"').length, 0);
+  assert.equal(issues("' sPassword = \"hunter2secret\"\r\nRem sPassword = \"hunter2secret\"").length, 0);
+  assert.equal(issues('sPassword = "hunter2secret"').length, 1);
+  // the password can come before the server, or the string can be an ODBC one
+  assert.equal(issues('cn = "Provider=SQLOLEDB.1;Password=Sup3rS3cret!;User ID=sa;Initial Catalog=x;Data Source=db1"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=Sup3rS3cret!"').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=" & sPwd').length, 0);
+  // a commented-out connection string is dead code
+  assert.equal(issues('\' cn = "Provider=SQLOLEDB;Server=db1;User Id=sa;Password=Sup3rS3cret!"').length, 0);
+  assert.equal(issues('cn = "Provider=SQLOLEDB;Server=db1;User Id=sa;Password=Sup3rS3cret!"').length, 1);
+  const shown = JSON.stringify(issues('Const CN = "Provider=SQLOLEDB;Server=db1;User Id=sa;Password=Sup3rS3cret!"'));
+  assert.ok(!shown.includes('Sup3rS3cret'));
+});
+
+test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
+  assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
+  assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
+  assert.ok(!findIssues('Public Sub A()\r\nEnd Sub\r\n', vb6File).some((i) => i.k === 'runnable'));
+
+  const big = 'Attribute VB_Name = "Big"\r\n' + 'Public Sub S()\r\nEnd Sub\r\n'.repeat(600);
+  const root = makeProject({
+    'App.vbp': crlf(['Type=Exe', 'Module=Big; Big.bas', 'Module=Small; Small.bas', 'Startup="Sub S"']),
+    'Big.bas': big,
+    'Small.bas': 'Attribute VB_Name = "Small"\r\nPublic Sub T()\r\nEnd Sub\r\n',
+  }, { arch: { project: { name: 'Demo', summary: 'A small program.', entrypoints: ['App.vbp'] }, nodes: [{ id: 'app', label: 'Program', kind: 'service', summary: 'The program.', paths: ['**'] }] } });
+  try {
+    run('scan.mjs', root);
+    run('build.mjs', root, '--no-claude-md');
+    const text = JSON.stringify(readGraph(root).health.issues);
+    assert.match(text, /very large/);
+    assert.match(text, /Big\.bas/);
+    assert.ok(!/App\.vbp/.test(text), text);
+  } finally { cleanup(root); }
+});
+
+// ---------- the map ----------
+
+test('VB6: a build with no "include" maps the code, and a com: package gathers the libraries it names', () => {
+  const root = makeProject({
+    'App.vbp': crlf(['Type=Exe', 'Reference=*\\G{420B2830-E718-11CF-893D-00A0C9054228}#1.0#0#C:\\Windows\\System32\\scrrun.dll#Microsoft Scripting Runtime', 'Module=Main; Main.bas', 'Class=CRun; CRun.cls', 'Startup="Sub Main"']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Main()', '    Dim r As New CRun', 'End Sub']),
+    'CRun.cls': crlf(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CRun"', 'Public Sub Go()', 'End Sub']),
+  });
+  try {
+    run('scan.mjs', root);
+    writeJson(path.join(root, 'floorplan', 'architecture.json'), {
+      project: { name: 'Demo', summary: 'A small Visual Basic 6 program.', entrypoints: ['Main.bas', 'App.vbp'] },
+      nodes: [
+        { id: 'app', label: 'Program', kind: 'service', summary: 'The program.', paths: ['**'] },
+        { id: 'scripting', label: 'Scripting runtime', kind: 'external', summary: 'Windows scripting library.', packages: ['com:scrrun.dll'] },
+      ],
+    });
+    const out = run('build.mjs', root, '--no-claude-md');
+    assert.ok(!/matches no/.test(out), out);
+    const g = readGraph(root);
+    assert.ok(g.links.some((l) => l.b === 'n:scripting'), JSON.stringify(g.links));
+    assert.ok(g.links.some((l) => l.a === 'f:Main.bas' && l.b === 'f:CRun.cls'));
+    assert.equal(g.files.find((f) => f.p === 'Main.bas').l, 'vb6');
+  } finally { cleanup(root); }
+});
+
+// ---------- hostile input ----------
+
+test('VB6: pathological text is read in linear time', () => {
+  const cases = {
+    quotes: '"'.repeat(512 * 1024),
+    apostrophes: "' ".repeat(256 * 1024),
+    continuations: 'x = 1 + _\r\n'.repeat(40000),
+    colons: ':'.repeat(512 * 1024),
+    words: 'New '.repeat(128 * 1024),
+    unclosedBegin: 'VERSION 5.00\r\n' + 'Begin VB.Form F\r\n'.repeat(30000),
+    commas: 'Public ' + 'a, '.repeat(150000) + 'b As Long',
+    brackets: 'Public Sub P(' + '('.repeat(200000),
+    dots: 'a' + '.b'.repeat(200000),
+    // long comment lines above a declaration are read for their description
+    spacesInComment: "'" + ' '.repeat(100000) + 'x\r\nPublic Sub A()\r\nEnd Sub\r\n',
+    tagsInComment: "' " + '<a'.repeat(100000) + '\r\nPublic Sub A()\r\nEnd Sub\r\n',
+    tagsInHeader: "' " + '<a'.repeat(100000) + '\r\n\r\nPublic Sub A()\r\nEnd Sub\r\n',
+    sameName: 'Public Sub A()\r\nEnd Sub\r\n'.repeat(30000),
+  };
+  for (const [name, src] of Object.entries(cases)) {
+    for (const p of ['Evil.bas', 'Evil.frm', 'Evil.vbp']) {
+      const t = performance.now();
+      extract(src, 'vb6', p);
+      const ms = performance.now() - t;
+      assert.ok(ms < 2000, `${name} ${p}: ${Math.round(ms)} ms`);
+    }
+  }
+});

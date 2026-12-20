@@ -2,6 +2,7 @@
 // Deliberately approximate: good enough to draw the map, cheap enough to run on any repo.
 import { forwardIndexOf, importStatements, callArgs } from './common.mjs';
 import { dataRoutes } from './route-tables.mjs';
+import { extractVb6 } from './vb6.mjs';
 
 import path from 'node:path';
 
@@ -2244,13 +2245,26 @@ function extractByLang(src, lang, filePath) {
     case 'swift': return extractSwift(src);
     case 'java': case 'kotlin': case 'scala': case 'groovy': return extractJvm(src);
     case 'csharp': return extractCSharp(src);
+    case 'vb6': return extractVb6(src, filePath);
     default: return extractSimple(src, lang);
   }
 }
 
 export function extract(src, lang, filePath) {
   const r = extractByLang(src, lang, filePath);
+  // VB6 comes with its comment blocks found; they only need the same tidying as any other doc
+  if (lang === 'vb6') return vb6Docs(r);
   addDocs(src, lang, r);
+  return r;
+}
+
+function vb6Docs(r) {
+  r.doc = cleanDoc(r.docText);
+  delete r.docText;
+  for (const s of r.symbols) {
+    if (s.docText) { const d = cleanDoc(s.docText); if (d) s.doc = d; }
+    delete s.docText;
+  }
   return r;
 }
 
