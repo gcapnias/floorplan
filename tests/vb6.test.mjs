@@ -302,6 +302,58 @@ test('VB6: a public property two modules both declare stays unlinked', () => {
   assert.deepEqual(linksOf(clash), []);
 });
 
+test("VB6: a type qualified with the project's own name links, a library or another project's does not", () => {
+  const cls = (n) => `Attribute VB_Name = "${n}"\r\nPublic Sub Hi()\r\nEnd Sub\r\n`;
+  const scan = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="App"', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls', 'Class=Application; Application.cls']),
+    'CMsg.cls': cls('CMsg'),
+    'Application.cls': cls('Application'),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim a As App.CMsg', '  Dim b As app . CMsg', '  Dim x As Excel.Application', '  Dim y As Other.CMsg', 'End Sub']),
+  });
+  const edge = scan.edges.filter((e) => e.from === 'Main.bas' && e.via !== 'project');
+  assert.deepEqual(edge.map((e) => e.to), ['CMsg.cls']);
+  assert.deepEqual(edge[0].names, ['CMsg']);
+  // the qualified names are kept apart from the plain ones, each with its line
+  const { vb6 } = extract(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim a As App.CMsg', '  Dim b As Plain', 'End Sub', ''].join('\r\n'), 'vb6', 'Main.bas');
+  assert.deepEqual([...vb6.qtypes], [['app.cmsg', 3]]);
+  assert.ok(vb6.types.has('plain') && !vb6.types.has('cmsg'));
+
+  // New, Implements and a qualifier split over a continuation read the same way
+  const more = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls', 'Class=CBase; CBase.cls']),
+    'CMsg.cls': cls('CMsg'),
+    'CBase.cls': cls('CBase'),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Implements App.CBase', 'Sub Main()', '  Set a = New _', '    App.CMsg', 'End Sub']),
+  });
+  assert.deepEqual(linksOf(more), ['Main.bas -> CBase.cls', 'Main.bas -> CMsg.cls']);
+});
+
+test('VB6: a project without a Name is qualified by its file name, and a qualified type in an unlisted file does not link', () => {
+  const cls = 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n';
+  const files = {
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls']),
+    'CMsg.cls': cls,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim a As App.CMsg', 'End Sub']),
+    // no project lists this one
+    'Stray.bas': crlf(['Attribute VB_Name = "Stray"', 'Sub Go()', '  Dim a As App.CMsg', 'End Sub']),
+  };
+  assert.deepEqual(linksOf(scanOf(files)), ['Main.bas -> CMsg.cls']);
+  // a project whose Name is something else is not called App
+  const renamed = scanOf({ ...files, 'App.vbp': crlf(['Type=Exe', 'Name="Tool"', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls']) });
+  assert.deepEqual(linksOf(renamed), []);
+});
+
+test('VB6: a qualified type whose class two files share stays unlinked', () => {
+  const cls = 'Attribute VB_Name = "CMsg"\r\nPublic Sub Hi()\r\nEnd Sub\r\n';
+  const scan = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="App"', 'Module=Main; Main.bas', 'Class=CMsg; CMsg.cls', 'Class=CMsg; Other/CMsg.cls']),
+    'CMsg.cls': cls,
+    'Other/CMsg.cls': cls,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim a As App.CMsg', '  Dim b As CMsg', 'End Sub']),
+  });
+  assert.deepEqual(linksOf(scan), []);
+});
+
 test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
   const links = linksOf(scanOf(PROJECTS));
   assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
