@@ -521,8 +521,8 @@ export function vb6Links(files) {
         const t = unique(scope.types.get(l));
         if (t) {
           const shadowed = v.declared.has(l);
-          // a form (or a class with a predeclared instance) is a name on its own; a module name needs its dot
-          if (t.kind === 'module' ? v.qual.has(l) : (t.predeclared && !shadowed)) hit(t, t.name, line);
+          // a form (or a class with a predeclared instance) is a name on its own; a module name needs its dot; a name the file declares is its own
+          if (!shadowed && (t.kind === 'module' ? v.qual.has(l) : t.predeclared)) hit(t, t.name, line);
           continue;
         }
         if (v.declared.has(l)) continue;

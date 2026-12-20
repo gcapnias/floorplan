@@ -354,6 +354,29 @@ test('VB6: a qualified type whose class two files share stays unlinked', () => {
   assert.deepEqual(linksOf(scan), []);
 });
 
+test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
+  const scan = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas', 'Form=frmHelp; frmHelp.frm', 'Module=Help; Help.bas', 'Module=Par; Par.bas']),
+    'modUtil.bas': crlf(['Attribute VB_Name = "modUtil"', 'Public Sub Run()', 'End Sub']),
+    'Help.bas': crlf(['Attribute VB_Name = "Help"', 'Public Sub Show()', 'End Sub']),
+    // a local that has a module's name
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim modUtil As Object', '  Set modUtil = CreateObject("X.Y")', '  modUtil.Run', 'End Sub']),
+    // a parameter that has a module's name
+    'Par.bas': crlf(['Attribute VB_Name = "Par"', 'Sub Foo(modUtil As Object)', '  modUtil.Run', 'End Sub']),
+    // a control that has a module's name
+    'frmHelp.frm': crlf(['VERSION 5.00', 'Begin VB.Form frmHelp', '   Begin VB.TextBox Help', '      Height = 100', '   End', 'End',
+      'Attribute VB_Name = "frmHelp"', 'Private Sub Form_Load()', '  Help.Text = "hi"', 'End Sub']),
+  });
+  assert.deepEqual(linksOf(scan), []);
+  // a module name that is not shadowed still links
+  const ok = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas']),
+    'modUtil.bas': crlf(['Attribute VB_Name = "modUtil"', 'Public Sub Run()', 'End Sub']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  modUtil.Run', 'End Sub']),
+  });
+  assert.deepEqual(linksOf(ok), ['Main.bas -> modUtil.bas']);
+});
+
 test('VB6: a name in a comment or string, a shadowing local and a parameter are not links', () => {
   const links = linksOf(scanOf(PROJECTS));
   assert.ok(!links.includes('frm/frmMain.frm -> cls/CLog.cls'), 'CLog is only in a comment and a string');
