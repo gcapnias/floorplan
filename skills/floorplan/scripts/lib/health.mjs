@@ -270,9 +270,12 @@ function findSecrets(src, f, out) {
     }
     // VB6 builds connection strings in quotes, with the password anywhere in them ("DSN=x;UID=sa;PWD=…", "Provider=…;Password=…;Data Source=…")
     if (f.lang === 'vb6') {
-      for (const lit of code.matchAll(/"([^"\n]{8,600})"/g)) {
-        if (!VB_CONN_HINT.test(lit[1])) continue;
-        const m = VB_CONN_PASSWORD.exec(lit[1]);
+      // read every literal on the line as a unit (two quotes in a row are an escaped quote, and a literal ends at the end of the line), then keep the 8..600 long ones:
+      // a short literal like "ok" must not shift the pairing of the quotes after it
+      for (const lit of code.matchAll(/"(?:[^"\r\n]|"")*"/g)) {
+        const body = lit[0].slice(1, -1);
+        if (body.length < 8 || body.length > 600 || !VB_CONN_HINT.test(body)) continue;
+        const m = VB_CONN_PASSWORD.exec(body);
         const pw = m?.[1].trim();
         if (!pw || PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
         add(at(lit.index), { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
