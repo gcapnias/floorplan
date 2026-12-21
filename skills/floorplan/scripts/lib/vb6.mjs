@@ -234,21 +234,22 @@ function headerComment(lines, from) {
 }
 
 const TOKEN = /(?<![\w])[A-Za-z_]\w*/g;
-// the word before a name that says it is a type, a class or a form: `New CMsg`, `x As CMsg`, `Implements CMsg`, `TypeOf x Is CMsg`, `Load frmMain`
-const TYPE_BEFORE = new Set(['new', 'as', 'implements', 'is', 'load', 'unload']);
+// the word before a name that says it is a type or a class: `New CMsg`, `x As CMsg`, `Implements CMsg`; `Is` does so only in `TypeOf x Is CMsg`.
+// `Load frmMain`, `Unload frmMain` and a plain `x Is y` take a value, which a local or a parameter of that name shadows
+const TYPE_BEFORE = new Set(['new', 'as', 'implements']);
 
 /**
  * The names a file's code uses, for linking it to the files that define them:
  *   bare: every name not reached through a dot (`CMsg`, `ReadIniSettings`, not `.Count`), first line each;
  *   qual: names followed by a dot (`frmMain.Show`, `modUtilities.Trim2`);
- *   types: names after New, As, Implements, Is, Load and Unload;
+ *   types: names after New, As, Implements and `TypeOf x Is`;
  *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in types.
  */
 function readNames(source, at, firstLine) {
   // a line continued by ` _` reads as one line: blank the continuation (and its line break), keeping every offset, and `at` keeps the real breaks
   const code = source.replace(/(?:^|[ \t])_[ \t]*\r?\n/gm, (c) => ' '.repeat(c.length));
   const bare = new Map(), qual = new Set(), types = new Map(), qtypes = new Map();
-  let prev = null;
+  let prev = null, typeOfOpen = false; // typeOfOpen: a `TypeOf` on this statement is still waiting for its `Is`
   const n = code.length;
   for (const m of code.matchAll(TOKEN)) {
     const start = m.index, end = start + m[0].length, l = m[0].toLowerCase();
@@ -264,11 +265,15 @@ function readNames(source, at, firstLine) {
     let q = b - 1;
     if (before === '.') while (q >= 0 && (code[q] === ' ' || code[q] === '\t')) q--;
     const adjacent = prev && prev.end === (dotBefore ? q : b) + 1;
-    const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && TYPE_BEFORE.has(prev.l));
+    if (typeOfOpen && prev && /\n|:(?!=)/.test(code.slice(prev.end, start))) typeOfOpen = false;
+    const typeIs = l === 'is' && !dotBefore && typeOfOpen;
+    if (typeIs) typeOfOpen = false;
+    else if (l === 'typeof' && !dotBefore) typeOfOpen = true;
+    const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && (TYPE_BEFORE.has(prev.l) || prev.typeIs));
     if (!dotBefore && !named) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
     if (typeCtx && !dotBefore && !types.has(l)) types.set(l, firstLine + at(start) - 1);
     if (typeCtx && dotBefore && prev.direct && !qtypes.has(`${prev.l}.${l}`)) qtypes.set(`${prev.l}.${l}`, firstLine + at(start) - 1);
-    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore };
+    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore, typeIs };
   }
   return { bare, qual, types, qtypes };
 }

@@ -430,6 +430,25 @@ test('VB6: a qualified type whose class two files share stays unlinked', () => {
   assert.deepEqual(linksOf(scan), []);
 });
 
+test('VB6: Load and Unload operands and a plain Is comparison are values a local or parameter shadows; TypeOf x Is T stays a type', () => {
+  const form = crlf(['VERSION 5.00', 'Begin VB.Form Form1', 'End', 'Attribute VB_Name = "Form1"', 'Attribute VB_PredeclaredId = True', 'Option Explicit']);
+  const klass = crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "CFoo"', 'Public Sub Hi()', 'End Sub']);
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Form=Form1.frm', 'Class=CFoo; CFoo.cls', 'Module=Main; Main.bas']), 'Form1.frm': form, 'CFoo.cls': klass,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', ...body]),
+  }));
+  const F = ['Main.bas -> Form1.frm'];
+  assert.deepEqual(links('Public Sub Go()', 'Unload Form1', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go()', 'Load Form1', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is Form1 Then', 'End If', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go(Form1 As Object)', 'Unload Form1', 'End Sub'), []);          // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go()', 'Dim Form1 As Object', 'Load Form1', 'End Sub'), []);    // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go(Form1 As Object, b As Object)', 'If b Is Form1 Then', 'End If', 'End Sub'), []); // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is CFoo Then', 'End If', 'End Sub'), []); // a class name is no instance; today: Main.bas -> CFoo.cls
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If TypeOf b Is CFoo Then', 'End If', 'End Sub'), ['Main.bas -> CFoo.cls']);
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is Nothing Then', 'End If', 'End Sub'), []);
+});
+
 test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
   const scan = scanOf({
     'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas', 'Form=frmHelp; frmHelp.frm', 'Module=Help; Help.bas', 'Module=Par; Par.bas']),
