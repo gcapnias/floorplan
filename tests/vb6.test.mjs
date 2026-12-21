@@ -103,6 +103,33 @@ test('VB6: a .cls or .bas that is another language is not read as VB6', () => {
   assert.ok(!JSON.stringify(apexScan).includes('State'));
 });
 
+test('VB6: an Apex .cls with the brace of an enum on the next line, or a wrapped implements clause, is not VB6', () => {
+  const braceNext = 'public enum Season\n{\n  WINTER, SPRING\n}\n';
+  const wrapped = 'global class Nightly\n    implements Database.Batchable<SObject>,\n        Database.Stateful {\n  global void finish(Database.BatchableContext bc) {}\n}\n';
+  const nested = 'public class Seasons {\n  public enum Season\n  {\n    WINTER\n  }\n}\n';
+  const allman = 'global class Job\n    implements Schedulable\n{\n  global void execute(SchedulableContext sc) {}\n}\n';
+  for (const apex of [braceNext, braceNext.replace(/\n/g, '\r\n'), wrapped, nested, allman, allman.replace(/\n/g, '\r\n')]) {
+    assert.ok(!looksLikeVb6(apex), apex);
+    assert.ok(notVb6(apex), apex);
+  }
+  const scan = scanOf({ 'force/Season.cls': braceNext, 'force/Nightly.cls': wrapped, 'force/Seasons.cls': nested, 'force/Job.cls': allman });
+  assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6'), []);
+  // VB6 declarations still count, with a qualified interface name and a trailing comment
+  for (const vb of ['Implements IFoo\r\n', 'Implements Lib.IFoo\r\n', "Implements IFoo ' the contract\r\n", 'Public Enum Season\r\n  Winter\r\nEnd Enum\r\n',
+    "Public Enum Season ' the seasons\r\n  Winter\r\nEnd Enum\r\n", 'Private Type Pt\r\n  x As Long\r\nEnd Type\r\n']) assert.ok(looksLikeVb6(vb), vb);
+});
+
+test('VB6: a .ctl, .frm, .dsr, .pag or .dob without VB6 designer text is not read as VB6', () => {
+  const loader = "LOAD DATA\nINFILE 'emp.dat'\nINTO TABLE emp\nFIELDS TERMINATED BY ','\n(empno, ename, job)\n";
+  const control = crlf(['VERSION 5.00', 'Begin VB.UserControl ucGauge', 'End', 'Attribute VB_Name = "ucGauge"', 'Public Sub Hi()', 'End Sub']);
+  const scan = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'UserControl=ucGauge.ctl']), 'ucGauge.ctl': control,
+    'load/emp.ctl': loader, 'notes/Readme.frm': 'plain notes\nnothing here\n', 'x/a.dsr': 'plain\n', 'x/a.pag': 'plain\n', 'x/a.dob': 'plain\n',
+  });
+  assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6').map((f) => f.path).sort(), ['App.vbp', 'ucGauge.ctl']);
+  for (const p of ['load/emp.ctl', 'notes/Readme.frm', 'x/a.dsr', 'x/a.pag', 'x/a.dob']) assert.deepEqual([file(scan, p).category, file(scan, p).lang, file(scan, p).loc], ['other', null, 0], p);
+});
+
 // ---------- stripping comments and strings ----------
 
 test('VB6: comments, Rem lines and string contents are blanked, and nothing shifts', () => {
@@ -474,6 +501,20 @@ test('VB6: an event, and the parameters of an event or a Declare, are declared n
   const { vb6 } = extract(['VERSION 1.0 CLASS', 'BEGIN', 'END', 'Attribute VB_Name = "CSrc"', 'Public Event Done(ByVal ID As Long)', ''].join('\r\n'), 'vb6', 'CSrc.cls');
   assert.ok(vb6.declared.has('done') && vb6.declared.has('id'));
   assert.deepEqual(vb6.pub, []);
+});
+
+test('VB6: a type character on a procedure name (Render$) does not stop its parameters being declared', () => {
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Module=Ids; Ids.bas']),
+    'Ids.bas': crlf(['Attribute VB_Name = "Ids"', 'Public ID As Long']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', ...body]),
+  }));
+  for (const [sig, end] of [['Public Function Render$(ByVal ID As Long)', 'End Function'], ['Public Function Render%(ByVal ID As Long)', 'End Function'], ['Private Function Render#(ByVal ID As Long)', 'End Function'],
+    ['Public Function Render$ (ByVal ID As Long)', 'End Function'], ['Public Property Get Name$(ByVal ID As Long)', 'End Property'], ['Public Function Render(ByVal ID As Long)', 'End Function']]) {
+    assert.deepEqual(links(sig, end), [], sig);
+  }
+  // a use of the module's ID that no parameter shadows still links
+  assert.deepEqual(links('Public Function Render$()', 'x = ID', 'End Function'), ['Main.bas -> Ids.bas']);
 });
 
 test('VB6: one- and two-letter public names link, a Type field is not a use, and a shared short name stays unlinked', () => {

@@ -20,7 +20,7 @@ import { resolveRoutes, matchCalls, matchWayfinder, inertiaLinks } from './lib/r
 import { nuxtAutoImports } from './lib/nuxt.mjs';
 import { serverlessRoutes } from './lib/serverless.mjs';
 import { edgeFunctionRoutes } from './lib/supabase-functions.mjs';
-import { vb6Links, notVb6, AMBIGUOUS_EXT } from './lib/vb6.mjs';
+import { vb6Links, notVb6, looksLikeVb6, AMBIGUOUS_EXT, DESIGNER_EXT } from './lib/vb6.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const unattended = unattendedMode(args);
@@ -92,8 +92,8 @@ for (const { path: p, repo } of fileList) {
     let src;
     try { src = fs.readFileSync(abs, 'utf8'); } catch { src = ''; }
     if (src.includes('\u0000')) { f.category = 'asset'; files.push(f); continue; }
-    // .cls and .bas are also Apex, LaTeX and plain BASIC files: only VB6 looking ones are read as VB6
-    if (lang === 'vb6' && AMBIGUOUS_EXT.test(p) && notVb6(src)) { f.category = 'other'; f.lang = null; files.push(f); continue; }
+    // .cls and .bas are also Apex, LaTeX and plain BASIC files, and .ctl and .frm are also loader and text files: only VB6 looking ones are read as VB6
+    if (lang === 'vb6' && ((AMBIGUOUS_EXT.test(p) && notVb6(src)) || (DESIGNER_EXT.test(p) && !looksLikeVb6(src)))) { f.category = 'other'; f.lang = null; files.push(f); continue; }
     f.loc = src.split('\n').filter((l) => l.trim()).length;
     if (category === 'code' && src.length) {
       try { Object.assign(f, extract(src, lang, p)); } catch (e) { f.extractError = String(e.message || e); }

@@ -15,11 +15,14 @@ const KIND_BY_EXT = { '.bas': 'module', '.cls': 'class', '.frm': 'form', '.ctl':
 /** The kind of VB6 file a path is (module, class, form, usercontrol, designer, propertypage, userdocument, project, group), or null. */
 const vb6Kind = (p) => KIND_BY_EXT[P.extname(String(p).toLowerCase())] || null;
 
-// .cls and .bas also belong to other languages (Apex and LaTeX classes, BASIC programs); these start a VB6 file
-const VB6_LOOKS = /^[ \t]*(?:Attribute[ \t]+VB_|VERSION[ \t]+\d+\.\d+|Option[ \t]+(?:Explicit|Base|Compare|Private)\b|(?:(?:Public|Private|Friend|Global|Static)[ \t]+)?(?:(?:Sub|Function|Property[ \t]+(?:Get|Let|Set)|Declare)[ \t]+\w|(?:Enum|Type)[ \t]+\w+[ \t]*(?:'.*)?$)|(?:Public|Private|Global|Dim|Const)[ \t]+\w+[ \t]+As\b|Begin[ \t]+(?:VB\.|\{)|Implements[ \t]+\w)/im;
-/** True when the text reads like Visual Basic 6 (checked on the first 20 KB), for the extensions other languages share. */
+// .cls and .bas also belong to other languages (Apex and LaTeX classes, BASIC programs), and .ctl and .frm to loader and text files; these start a VB6 file.
+// The (?!\s*\{) look-aheads keep a declaration line whose brace opens on the next line (Apex Allman style) from counting.
+const VB6_LOOKS = /^[ \t]*(?:Attribute[ \t]+VB_|VERSION[ \t]+\d+\.\d+|Option[ \t]+(?:Explicit|Base|Compare|Private)\b|(?:(?:Public|Private|Friend|Global|Static)[ \t]+)?(?:(?:Sub|Function|Property[ \t]+(?:Get|Let|Set)|Declare)[ \t]+\w|(?:Enum|Type)[ \t]+\w+[ \t]*(?:'.*)?$(?!\s*\{))|(?:Public|Private|Global|Dim|Const)[ \t]+\w+[ \t]+As\b|Begin[ \t]+(?:VB\.|\{)|Implements[ \t]+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*(?:'.*)?$(?!\s*\{))/im;
+/** True when the text reads like Visual Basic 6 (checked on the first 20 KB), for the extensions other languages share (.cls, .bas and the designer files). */
 export const looksLikeVb6 = (src) => VB6_LOOKS.test(src.slice(0, 20000));
 export const AMBIGUOUS_EXT = /\.(cls|bas)$/i;
+/** The designer files (forms, user controls, designers, property pages, user documents): VB6 only when they carry VB6 text. */
+export const DESIGNER_EXT = /\.(frm|ctl|dsr|pag|dob)$/i;
 // what other languages' .cls and .bas files look like: braces and semicolons ending lines (Apex, C-style), or LaTeX commands
 const FOREIGN = /[{};][ \t]*\r?$|^\\[A-Za-z]+/m;
 /** True when a .cls or .bas file is more likely Apex, LaTeX or another language than VB6: it doesn't read as VB6 and does read as something else. */
@@ -386,7 +389,7 @@ export function extractVb6(src, filePath) {
       if (!priv && kind === 'module') pub.push(m[3]);
       // parameters shadow module names inside the procedure
       const open = text.indexOf('(', m[0].length);
-      if (open >= 0 && /^\s*\(/.test(text.slice(m[0].length, open + 1))) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
+      if (open >= 0 && /^[$%&!#@]?\s*\(/.test(text.slice(m[0].length, open + 1))) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
       declared.add(key);
       depth = 1;
       continue;
