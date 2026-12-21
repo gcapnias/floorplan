@@ -245,7 +245,7 @@ const JUMP_BEFORE = new Set(['goto', 'gosub', 'resume']);
  *   bare: every name not reached through a dot (`CMsg`, `ReadIniSettings`, not `.Count`), first line each;
  *   qual: names followed by a dot (`frmMain.Show`, `modUtilities.Trim2`);
  *   types: names after New, As, Implements and `TypeOf x Is`;
- *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in types.
+ *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in none of the others.
  */
 function readNames(source, at, firstLine) {
   // a line continued by ` _` reads as one line: blank the continuation (and its line break), keeping every offset, and `at` keeps the real breaks
@@ -277,9 +277,11 @@ function readNames(source, at, firstLine) {
     while (before === ',' && c >= 0 && (code[c] === ' ' || code[c] === '\t')) c--;
     const jump = !dotBefore && ((adjacent && JUMP_BEFORE.has(prev.l)) || (before === ',' && !!prev?.jump && prev.end === c + 1));
     const label = !dotBefore && before === '\n' && after === ':' && code[a + 1] !== '=';
-    const ref = !dotBefore && !named && !jump && !label;
+    // the qualifier of a qualified type (`Excel` in `As Excel.Application`) names a library or a file, not a type: the whole reference is kept in qtypes
+    const qualifier = typeCtx && !dotBefore && after === '.';
+    const ref = !dotBefore && !named && !jump && !label && !qualifier;
     if (ref) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
-    if (typeCtx && !dotBefore && !jump && !label && !types.has(l)) types.set(l, firstLine + at(start) - 1);
+    if (typeCtx && ref && !types.has(l)) types.set(l, firstLine + at(start) - 1);
     if (typeCtx && dotBefore && prev.direct && !qtypes.has(`${prev.l}.${l}`)) qtypes.set(`${prev.l}.${l}`, firstLine + at(start) - 1);
     prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore, typeIs, jump };
   }
@@ -512,7 +514,9 @@ export function vb6Links(files) {
     for (const p of paths) {
       const f = byPath.get(p);
       if (!f?.vb6 || f.vb6.kind === 'project' || f.vb6.kind === 'group') continue;
-      add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name });
+      // the public Enums and Types the file declares: `Dim p As modT.tPoint` reads one of them through the file's name
+      const members = new Set(f.symbols.filter((x) => (x.kind === 'enum' || x.kind === 'type') && !x.private).map((x) => x.name.toLowerCase()));
+      add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name, members });
       if (f.vb6.kind === 'module') {
         // once per file: a Property Get and Let (or any repeat, in any case) is one name, not two files sharing it
         const seen = new Set();
@@ -542,12 +546,17 @@ export function vb6Links(files) {
     for (const scope of scopesOf(f)) {
       if (!scope) continue;
       for (const [l, line] of v.types) { const t = unique(scope.types.get(l)); if (t && t.kind !== 'module') hit(t, t.name, line); }
-      // `App.CMsg` is a class of this project only when App is this project's own name, never a library's or another project's
-      if (scope.project) for (const [k, line] of v.qtypes) {
-        const dot = k.indexOf('.');
-        if (k.slice(0, dot) !== scope.project) continue;
-        const t = unique(scope.types.get(k.slice(dot + 1)));
-        if (t && t.kind !== 'module') hit(t, t.name, line);
+      // `App.CMsg` is a class of this project only when App is this project's own name, never a library's or another project's;
+      // `modT.tPoint` is a file's own Public Type or Enum, written with the file's name, and nothing else is read through a qualifier
+      for (const [k, line] of v.qtypes) {
+        const dot = k.indexOf('.'), q = k.slice(0, dot), m = k.slice(dot + 1);
+        if (scope.project && q === scope.project) {
+          const t = unique(scope.types.get(m));
+          if (t && t.kind !== 'module') hit(t, t.name, line);
+        } else {
+          const t = unique(scope.types.get(q));
+          if (t?.members.has(m)) hit(t, t.name, line);
+        }
       }
       for (const [l, line] of v.bare) {
         const t = unique(scope.types.get(l));

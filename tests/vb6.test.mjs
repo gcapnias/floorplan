@@ -317,7 +317,7 @@ test('VB6: a type name on the line after a continuation is the type, at its own 
   // Implements and a qualified type read the same way; names after a continuation keep their own line
   const impl = extract(['Attribute VB_Name = "C"', 'Implements _', '  CMsg', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
   assert.equal(impl.types.get('cmsg'), 3);
-  assert.equal(impl.types.get('lib'), 5);
+  assert.equal(impl.qtypes.get('lib.cbase'), 5);
   assert.ok(!impl.types.has('_'));
   assert.ok(![...impl.bare.keys()].includes('_'));
 });
@@ -458,6 +458,32 @@ test('VB6: a label and a GoTo, GoSub or Resume target are not names a module exp
   for (const body of [['On Error GoTo Cleanup', 'x = 1', 'Cleanup:'], ['Cleanup:'], ['GoTo Cleanup'], ['GoSub Cleanup', 'Exit Sub', 'Cleanup:', 'Return'], ['Resume Cleanup'],
     ['If x Then GoTo Cleanup'], ['On n GoTo Retry, Cleanup', 'Retry:'], ['Cleanup: Debug.Print 1'], ['On Error Resume Next']]) assert.deepEqual(links(...body), [], body.join(' / '));
   for (const body of [['Cleanup'], ['Call Cleanup'], ['x = 1: Cleanup'], ['x = 1: Cleanup: y = 2'], ['Call Cleanup', 'GoTo Cleanup', 'Cleanup:']]) assert.deepEqual(links(...body), ['Main.bas -> Util.bas'], body.join(' / '));
+});
+
+test('VB6: a library-qualified type (As Excel.Application) does not link to a local Excel.cls, unless that file declares the Public Type or Enum', () => {
+  const excel = (...body) => crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "Excel"', 'Public Sub Y()', 'End Sub', ...body]);
+  const links = (cls, ...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="App"', 'Class=Excel; Excel.cls', 'Module=Main; Main.bas']), 'Excel.cls': cls,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  for (const body of [['Dim x As Excel.Application'], ['Dim x As Object', 'Set x = New Excel.Application'], ['Dim x As Excel.Workbook', 'Dim y As Excel.Range']]) assert.deepEqual(links(excel(), ...body), [], body.join(' / '));  // today each links
+  assert.deepEqual(links(excel(), 'Dim x As Excel'), ['Main.bas -> Excel.cls']);
+  assert.deepEqual(links(excel(), 'Dim x As App.Excel'), ['Main.bas -> Excel.cls']);
+  // the file does declare it: a Public Enum (or Type) written with its file's name links; a Private one does not
+  assert.deepEqual(links(excel('Public Enum Application', 'A', 'End Enum'), 'Dim x As Excel.Application'), ['Main.bas -> Excel.cls']);
+  assert.deepEqual(links(excel('Private Enum Application', 'A', 'End Enum'), 'Dim x As Excel.Application'), []);
+  // a module's Public Type
+  const modT = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=modT; modT.bas', 'Module=Main; Main.bas']),
+    'modT.bas': crlf(['Attribute VB_Name = "modT"', 'Public Type tPoint', 'x As Long', 'End Type']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  assert.deepEqual(modT('Dim p As modT.tPoint'), ['Main.bas -> modT.bas']);
+  assert.deepEqual(modT('Dim p As modT.tOther'), []);
+  // what the file reads: the qualifier is no bare name or type of its own, the whole reference is in qtypes at its line
+  const vb6 = extract(['Attribute VB_Name = "C"', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
+  assert.ok(!vb6.types.has('lib') && !vb6.bare.has('lib') && !vb6.qual.has('lib'));
+  assert.equal(vb6.qtypes.get('lib.cbase'), 3);
 });
 
 test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
