@@ -355,6 +355,7 @@ function findSecrets(src, f, out, maskLines) {
             // a quoted value may hold spaces, so judge it without them ("your password here" stays prose); an unquoted one
             // runs to the next ";" and may be prose, so a space still means it is not a password
             const quoted = m[1] != null || m[2] != null;
+            // unlike the ADO check below, $ % & do not start a placeholder here: VB6 does not interpolate a string literal, and valueLooksReal rejects $VAR, %VAR% and hashes
             if (PLACEHOLDER.test(pw) || /^[:{<]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
             // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
             const held = [];
