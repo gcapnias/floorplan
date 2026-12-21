@@ -441,6 +441,12 @@ function maskVb6Runs(src) {
     return run.replace(VB_LITS, (l) => l !== '""' && (hideAll || VB_KEY_VALUE.test(text(l))) ? '"' + HIDDEN + '"' : l);
   });
 }
+// a doc comment is prose, not a literal: after the runs, the value of an unquoted Password= or Pwd= is hidden too
+const VB_DOC_KEY = /\b(Password|Pwd)(\s*=\s*)(?:\{[^}\n]*\}|"[^"\n]*"|[^;\s"']+)/gi;
+/** A Visual Basic 6 comment's text (comment marks already taken off), with connection string passwords hidden. */
+export function maskVb6Doc(text) {
+  return maskVb6Runs(String(text)).replace(VB_DOC_KEY, (m, k, eq) => k + eq + HIDDEN);
+}
 export function maskSecrets(src, file) {
   const prose = !file || typeof file !== 'object';
   const where = prose ? { path: '', lang: 'env', category: 'config' } : file;
