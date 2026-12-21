@@ -503,9 +503,11 @@ export function vb6Links(files) {
       if (d === P.dirname(d)) return null;
     }
   };
+  // with no project folder up the tree, the files of one repository share a scope; so do the files outside any repository
+  const orphanKey = (f) => nearestDir(f.path) ?? ('\0' + (f.repo ?? ''));
   const orphans = sources.filter((f) => !listedBy.has(f.path));
   const orphanGroups = new Map();
-  for (const f of orphans) { const d = nearestDir(f.path) ?? '\0'; if (!orphanGroups.has(d)) orphanGroups.set(d, []); orphanGroups.get(d).push(f); }
+  for (const f of orphans) { const d = orphanKey(f); if (!orphanGroups.has(d)) orphanGroups.set(d, []); orphanGroups.get(d).push(f); }
 
   // a scope's names: what a file in it can see
   const makeScope = (paths, project = null) => {
@@ -532,7 +534,7 @@ export function vb6Links(files) {
     orphanScopes.set(d, makeScope([...new Set([...own, ...list.map((f) => f.path)])]));
   }
 
-  const scopesOf = (f) => listedBy.has(f.path) ? listedBy.get(f.path).map((p) => p.scope) : [orphanScopes.get(nearestDir(f.path) ?? '\0')];
+  const scopesOf = (f) => listedBy.has(f.path) ? listedBy.get(f.path).map((p) => p.scope) : [orphanScopes.get(orphanKey(f))];
   const unique = (list) => (list && list.length === 1 ? list[0] : null); // a name two files share is left alone
 
   for (const f of sources) {

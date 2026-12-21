@@ -486,6 +486,21 @@ test('VB6: a library-qualified type (As Excel.Application) does not link to a lo
   assert.equal(vb6.qtypes.get('lib.cbase'), 3);
 });
 
+test('VB6: sources with no project file link only inside their own repository', () => {
+  const scanRepos = (files, repos) => {
+    const root = makeProject(files, { repos });
+    try { run('scan.mjs', root); return readJson(path.join(root, 'floorplan', '.cache', 'scan.json')); } finally { cleanup(root); }
+  };
+  const main = crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', 'Dim x As Object', 'Set x = New CRun', 'End Sub']);
+  const crun = crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "CRun"', 'Public Sub Y()', 'End Sub']);
+  // two repositories, neither has a project file: nothing is shared between them
+  assert.deepEqual(linksOf(scanRepos({ 'repoA/Main.bas': main, 'repoB/CRun.cls': crun }, ['repoA', 'repoB'])), []);   // today repoA/Main.bas -> repoB/CRun.cls
+  // inside one repository the loose files still read each other
+  assert.deepEqual(linksOf(scanRepos({ 'repoC/Main.bas': main, 'repoC/CRun.cls': crun, 'repoD/CRun.cls': crun }, ['repoC', 'repoD'])), ['repoC/Main.bas -> repoC/CRun.cls']);
+  // files outside any repository (no git at all) keep reading each other, as today
+  assert.deepEqual(linksOf(scanOf({ 'Main.bas': main, 'CRun.cls': crun })), ['Main.bas -> CRun.cls']);
+});
+
 test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
   const scan = scanOf({
     'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas', 'Form=frmHelp; frmHelp.frm', 'Module=Help; Help.bas', 'Module=Par; Par.bas']),
