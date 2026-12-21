@@ -103,6 +103,22 @@ test('VB6: a .cls or .bas that is another language is not read as VB6', () => {
   assert.ok(!JSON.stringify(apexScan).includes('State'));
 });
 
+test('VB6: an Apex .cls with the brace of an enum on the next line, or a wrapped implements clause, is not VB6', () => {
+  const braceNext = 'public enum Season\n{\n  WINTER, SPRING\n}\n';
+  const wrapped = 'global class Nightly\n    implements Database.Batchable<SObject>,\n        Database.Stateful {\n  global void finish(Database.BatchableContext bc) {}\n}\n';
+  const nested = 'public class Seasons {\n  public enum Season\n  {\n    WINTER\n  }\n}\n';
+  const allman = 'global class Job\n    implements Schedulable\n{\n  global void execute(SchedulableContext sc) {}\n}\n';
+  for (const apex of [braceNext, braceNext.replace(/\n/g, '\r\n'), wrapped, nested, allman, allman.replace(/\n/g, '\r\n')]) {
+    assert.ok(!looksLikeVb6(apex), apex);
+    assert.ok(notVb6(apex), apex);
+  }
+  const scan = scanOf({ 'force/Season.cls': braceNext, 'force/Nightly.cls': wrapped, 'force/Seasons.cls': nested, 'force/Job.cls': allman });
+  assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6'), []);
+  // VB6 declarations still count, with a qualified interface name and a trailing comment
+  for (const vb of ['Implements IFoo\r\n', 'Implements Lib.IFoo\r\n', "Implements IFoo ' the contract\r\n", 'Public Enum Season\r\n  Winter\r\nEnd Enum\r\n',
+    "Public Enum Season ' the seasons\r\n  Winter\r\nEnd Enum\r\n", 'Private Type Pt\r\n  x As Long\r\nEnd Type\r\n']) assert.ok(looksLikeVb6(vb), vb);
+});
+
 // ---------- stripping comments and strings ----------
 
 test('VB6: comments, Rem lines and string contents are blanked, and nothing shifts', () => {

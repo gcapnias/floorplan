@@ -16,7 +16,7 @@ const KIND_BY_EXT = { '.bas': 'module', '.cls': 'class', '.frm': 'form', '.ctl':
 const vb6Kind = (p) => KIND_BY_EXT[P.extname(String(p).toLowerCase())] || null;
 
 // .cls and .bas also belong to other languages (Apex and LaTeX classes, BASIC programs); these start a VB6 file
-const VB6_LOOKS = /^[ \t]*(?:Attribute[ \t]+VB_|VERSION[ \t]+\d+\.\d+|Option[ \t]+(?:Explicit|Base|Compare|Private)\b|(?:(?:Public|Private|Friend|Global|Static)[ \t]+)?(?:(?:Sub|Function|Property[ \t]+(?:Get|Let|Set)|Declare)[ \t]+\w|(?:Enum|Type)[ \t]+\w+[ \t]*(?:'.*)?$)|(?:Public|Private|Global|Dim|Const)[ \t]+\w+[ \t]+As\b|Begin[ \t]+(?:VB\.|\{)|Implements[ \t]+\w)/im;
+const VB6_LOOKS = /^[ \t]*(?:Attribute[ \t]+VB_|VERSION[ \t]+\d+\.\d+|Option[ \t]+(?:Explicit|Base|Compare|Private)\b|(?:(?:Public|Private|Friend|Global|Static)[ \t]+)?(?:(?:Sub|Function|Property[ \t]+(?:Get|Let|Set)|Declare)[ \t]+\w|(?:Enum|Type)[ \t]+\w+[ \t]*(?:'.*)?$(?!\s*\{))|(?:Public|Private|Global|Dim|Const)[ \t]+\w+[ \t]+As\b|Begin[ \t]+(?:VB\.|\{)|Implements[ \t]+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*(?:'.*)?$(?!\s*\{))/im;
 /** True when the text reads like Visual Basic 6 (checked on the first 20 KB), for the extensions other languages share. */
 export const looksLikeVb6 = (src) => VB6_LOOKS.test(src.slice(0, 20000));
 export const AMBIGUOUS_EXT = /\.(cls|bas)$/i;
