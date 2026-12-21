@@ -237,21 +237,24 @@ function headerComment(lines, from) {
 }
 
 const TOKEN = /(?<![\w])[A-Za-z_]\w*/g;
-// the word before a name that says it is a type, a class or a form: `New CMsg`, `x As CMsg`, `Implements CMsg`, `TypeOf x Is CMsg`, `Load frmMain`
-const TYPE_BEFORE = new Set(['new', 'as', 'implements', 'is', 'load', 'unload']);
+// the word before a name that says it is a type or a class: `New CMsg`, `x As CMsg`, `Implements CMsg`; `Is` does so only in `TypeOf x Is CMsg`.
+// `Load frmMain`, `Unload frmMain` and a plain `x Is y` take a value, which a local or a parameter of that name shadows
+const TYPE_BEFORE = new Set(['new', 'as', 'implements']);
+// the words after which a name is a line label to jump to, not a name the file uses
+const JUMP_BEFORE = new Set(['goto', 'gosub', 'resume']);
 
 /**
  * The names a file's code uses, for linking it to the files that define them:
  *   bare: every name not reached through a dot (`CMsg`, `ReadIniSettings`, not `.Count`), first line each;
  *   qual: names followed by a dot (`frmMain.Show`, `modUtilities.Trim2`);
- *   types: names after New, As, Implements, Is, Load and Unload;
- *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in types.
+ *   types: names after New, As, Implements and `TypeOf x Is`;
+ *   qtypes: the same after a qualifier (`App.CMsg`), keyed `qualifier.member` in lower case; the qualifier itself is in none of the others.
  */
 function readNames(source, at, firstLine) {
   // a line continued by ` _` reads as one line: blank the continuation (and its line break), keeping every offset, and `at` keeps the real breaks
   const code = source.replace(/(?:^|[ \t])_[ \t]*\r?\n/gm, (c) => ' '.repeat(c.length));
   const bare = new Map(), qual = new Set(), types = new Map(), qtypes = new Map();
-  let prev = null;
+  let prev = null, typeOfOpen = false; // typeOfOpen: a `TypeOf` on this statement is still waiting for its `Is`
   const n = code.length;
   for (const m of code.matchAll(TOKEN)) {
     const start = m.index, end = start + m[0].length, l = m[0].toLowerCase();
@@ -267,11 +270,23 @@ function readNames(source, at, firstLine) {
     let q = b - 1;
     if (before === '.') while (q >= 0 && (code[q] === ' ' || code[q] === '\t')) q--;
     const adjacent = prev && prev.end === (dotBefore ? q : b) + 1;
-    const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && TYPE_BEFORE.has(prev.l));
-    if (!dotBefore && !named) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
-    if (typeCtx && !dotBefore && !types.has(l)) types.set(l, firstLine + at(start) - 1);
+    if (typeOfOpen && prev && /\n|:(?!=)/.test(code.slice(prev.end, start))) typeOfOpen = false;
+    const typeIs = l === 'is' && !dotBefore && typeOfOpen;
+    if (typeIs) typeOfOpen = false;
+    else if (l === 'typeof' && !dotBefore) typeOfOpen = true;
+    const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && (TYPE_BEFORE.has(prev.l) || prev.typeIs));
+    // a label is the first thing on its line, followed by a colon (`x = 1: Cleanup` calls it); a jump target follows GoTo, GoSub or Resume, or a comma after one (`On n GoTo A, B`)
+    let c = b - 1;
+    while (before === ',' && c >= 0 && (code[c] === ' ' || code[c] === '\t')) c--;
+    const jump = !dotBefore && ((adjacent && JUMP_BEFORE.has(prev.l)) || (before === ',' && !!prev?.jump && prev.end === c + 1));
+    const label = !dotBefore && before === '\n' && after === ':' && code[a + 1] !== '=';
+    // the qualifier of a qualified type (`Excel` in `As Excel.Application`) names a library or a file, not a type: the whole reference is kept in qtypes
+    const qualifier = typeCtx && !dotBefore && after === '.';
+    const ref = !dotBefore && !named && !jump && !label && !qualifier;
+    if (ref) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
+    if (typeCtx && ref && !types.has(l)) types.set(l, firstLine + at(start) - 1);
     if (typeCtx && dotBefore && prev.direct && !qtypes.has(`${prev.l}.${l}`)) qtypes.set(`${prev.l}.${l}`, firstLine + at(start) - 1);
-    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore };
+    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore, typeIs, jump };
   }
   return { bare, qual, types, qtypes };
 }
@@ -491,9 +506,11 @@ export function vb6Links(files) {
       if (d === P.dirname(d)) return null;
     }
   };
+  // with no project folder up the tree, the files of one repository share a scope; so do the files outside any repository
+  const orphanKey = (f) => nearestDir(f.path) ?? ('\0' + (f.repo ?? ''));
   const orphans = sources.filter((f) => !listedBy.has(f.path));
   const orphanGroups = new Map();
-  for (const f of orphans) { const d = nearestDir(f.path) ?? '\0'; if (!orphanGroups.has(d)) orphanGroups.set(d, []); orphanGroups.get(d).push(f); }
+  for (const f of orphans) { const d = orphanKey(f); if (!orphanGroups.has(d)) orphanGroups.set(d, []); orphanGroups.get(d).push(f); }
 
   // a scope's names: what a file in it can see
   const makeScope = (paths, project = null) => {
@@ -502,7 +519,9 @@ export function vb6Links(files) {
     for (const p of paths) {
       const f = byPath.get(p);
       if (!f?.vb6 || f.vb6.kind === 'project' || f.vb6.kind === 'group') continue;
-      add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name });
+      // the public Enums and Types the file declares: `Dim p As modT.tPoint` reads one of them through the file's name
+      const members = new Set(f.symbols.filter((x) => (x.kind === 'enum' || x.kind === 'type') && !x.private).map((x) => x.name.toLowerCase()));
+      add(types, f.vb6.name.toLowerCase(), { path: p, kind: f.vb6.kind, predeclared: f.vb6.predeclared, name: f.vb6.name, members });
       if (f.vb6.kind === 'module') {
         // once per file: a Property Get and Let (or any repeat, in any case) is one name, not two files sharing it
         const seen = new Set();
@@ -518,7 +537,7 @@ export function vb6Links(files) {
     orphanScopes.set(d, makeScope([...new Set([...own, ...list.map((f) => f.path)])]));
   }
 
-  const scopesOf = (f) => listedBy.has(f.path) ? listedBy.get(f.path).map((p) => p.scope) : [orphanScopes.get(nearestDir(f.path) ?? '\0')];
+  const scopesOf = (f) => listedBy.has(f.path) ? listedBy.get(f.path).map((p) => p.scope) : [orphanScopes.get(orphanKey(f))];
   const unique = (list) => (list && list.length === 1 ? list[0] : null); // a name two files share is left alone
 
   for (const f of sources) {
@@ -532,12 +551,15 @@ export function vb6Links(files) {
     for (const scope of scopesOf(f)) {
       if (!scope) continue;
       for (const [l, line] of v.types) { const t = unique(scope.types.get(l)); if (t && t.kind !== 'module') hit(t, t.name, line); }
-      // `App.CMsg` is a class of this project only when App is this project's own name, never a library's or another project's
-      if (scope.project) for (const [k, line] of v.qtypes) {
-        const dot = k.indexOf('.');
-        if (k.slice(0, dot) !== scope.project) continue;
-        const t = unique(scope.types.get(k.slice(dot + 1)));
-        if (t && t.kind !== 'module') hit(t, t.name, line);
+      // `App.CMsg` is a class of this project only when App is this project's own name, never a library's or another project's;
+      // `modT.tPoint` is a file's own Public Type or Enum, written with the file's name, and nothing else is read through a qualifier
+      for (const [k, line] of v.qtypes) {
+        const dot = k.indexOf('.'), q = k.slice(0, dot), m = k.slice(dot + 1);
+        const own = scope.project && q === scope.project ? unique(scope.types.get(m)) : null;
+        if (own && own.kind !== 'module') { hit(own, own.name, line); continue; }
+        // a project and a file may share a name (`Main`): the member rule still applies when the project has no such class
+        const t = unique(scope.types.get(q));
+        if (t?.members.has(m)) hit(t, t.name, line);
       }
       for (const [l, line] of v.bare) {
         const t = unique(scope.types.get(l));

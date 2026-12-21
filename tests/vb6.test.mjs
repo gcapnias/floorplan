@@ -344,7 +344,7 @@ test('VB6: a type name on the line after a continuation is the type, at its own 
   // Implements and a qualified type read the same way; names after a continuation keep their own line
   const impl = extract(['Attribute VB_Name = "C"', 'Implements _', '  CMsg', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
   assert.equal(impl.types.get('cmsg'), 3);
-  assert.equal(impl.types.get('lib'), 5);
+  assert.equal(impl.qtypes.get('lib.cbase'), 5);
   assert.ok(!impl.types.has('_'));
   assert.ok(![...impl.bare.keys()].includes('_'));
 });
@@ -455,6 +455,83 @@ test('VB6: a qualified type whose class two files share stays unlinked', () => {
     'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Main()', '  Dim a As App.CMsg', '  Dim b As CMsg', 'End Sub']),
   });
   assert.deepEqual(linksOf(scan), []);
+});
+
+test('VB6: Load and Unload operands and a plain Is comparison are values a local or parameter shadows; TypeOf x Is T stays a type', () => {
+  const form = crlf(['VERSION 5.00', 'Begin VB.Form Form1', 'End', 'Attribute VB_Name = "Form1"', 'Attribute VB_PredeclaredId = True', 'Option Explicit']);
+  const klass = crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "CFoo"', 'Public Sub Hi()', 'End Sub']);
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Form=Form1.frm', 'Class=CFoo; CFoo.cls', 'Module=Main; Main.bas']), 'Form1.frm': form, 'CFoo.cls': klass,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', ...body]),
+  }));
+  const F = ['Main.bas -> Form1.frm'];
+  assert.deepEqual(links('Public Sub Go()', 'Unload Form1', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go()', 'Load Form1', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is Form1 Then', 'End If', 'End Sub'), F);
+  assert.deepEqual(links('Public Sub Go(Form1 As Object)', 'Unload Form1', 'End Sub'), []);          // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go()', 'Dim Form1 As Object', 'Load Form1', 'End Sub'), []);    // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go(Form1 As Object, b As Object)', 'If b Is Form1 Then', 'End If', 'End Sub'), []); // today: Main.bas -> Form1.frm
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is CFoo Then', 'End If', 'End Sub'), []); // a class name is no instance; today: Main.bas -> CFoo.cls
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If TypeOf b Is CFoo Then', 'End If', 'End Sub'), ['Main.bas -> CFoo.cls']);
+  assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is Nothing Then', 'End If', 'End Sub'), []);
+});
+
+test('VB6: a label and a GoTo, GoSub or Resume target are not names a module exports; a real call of the same spelling still links', () => {
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Util; Util.bas', 'Module=Main; Main.bas']),
+    'Util.bas': crlf(['Attribute VB_Name = "Util"', 'Public Sub Cleanup()', 'End Sub']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  for (const body of [['On Error GoTo Cleanup', 'x = 1', 'Cleanup:'], ['Cleanup:'], ['GoTo Cleanup'], ['GoSub Cleanup', 'Exit Sub', 'Cleanup:', 'Return'], ['Resume Cleanup'],
+    ['If x Then GoTo Cleanup'], ['On n GoTo Retry, Cleanup', 'Retry:'], ['Cleanup: Debug.Print 1'], ['On Error Resume Next']]) assert.deepEqual(links(...body), [], body.join(' / '));
+  for (const body of [['Cleanup'], ['Call Cleanup'], ['x = 1: Cleanup'], ['x = 1: Cleanup: y = 2'], ['Call Cleanup', 'GoTo Cleanup', 'Cleanup:']]) assert.deepEqual(links(...body), ['Main.bas -> Util.bas'], body.join(' / '));
+});
+
+test('VB6: a library-qualified type (As Excel.Application) does not link to a local Excel.cls, unless that file declares the Public Type or Enum', () => {
+  const excel = (...body) => crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "Excel"', 'Public Sub Y()', 'End Sub', ...body]);
+  const links = (cls, ...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="App"', 'Class=Excel; Excel.cls', 'Module=Main; Main.bas']), 'Excel.cls': cls,
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  for (const body of [['Dim x As Excel.Application'], ['Dim x As Object', 'Set x = New Excel.Application'], ['Dim x As Excel.Workbook', 'Dim y As Excel.Range']]) assert.deepEqual(links(excel(), ...body), [], body.join(' / '));  // today each links
+  assert.deepEqual(links(excel(), 'Dim x As Excel'), ['Main.bas -> Excel.cls']);
+  assert.deepEqual(links(excel(), 'Dim x As App.Excel'), ['Main.bas -> Excel.cls']);
+  // the file does declare it: a Public Enum (or Type) written with its file's name links; a Private one does not
+  assert.deepEqual(links(excel('Public Enum Application', 'A', 'End Enum'), 'Dim x As Excel.Application'), ['Main.bas -> Excel.cls']);
+  assert.deepEqual(links(excel('Private Enum Application', 'A', 'End Enum'), 'Dim x As Excel.Application'), []);
+  // a module's Public Type
+  const modT = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=modT; modT.bas', 'Module=Main; Main.bas']),
+    'modT.bas': crlf(['Attribute VB_Name = "modT"', 'Public Type tPoint', 'x As Long', 'End Type']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  assert.deepEqual(modT('Dim p As modT.tPoint'), ['Main.bas -> modT.bas']);
+  assert.deepEqual(modT('Dim p As modT.tOther'), []);
+  // a project that shares its name with the file still reads the file's Public Type
+  assert.deepEqual(linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="modT"', 'Module=modT; modT.bas', 'Module=Main; Main.bas']),
+    'modT.bas': crlf(['Attribute VB_Name = "modT"', 'Public Type tPoint', 'x As Long', 'End Type']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', 'Dim p As modT.tPoint', 'End Sub']),
+  })), ['Main.bas -> modT.bas']);
+  // what the file reads: the qualifier is no bare name or type of its own, the whole reference is in qtypes at its line
+  const vb6 = extract(['Attribute VB_Name = "C"', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
+  assert.ok(!vb6.types.has('lib') && !vb6.bare.has('lib') && !vb6.qual.has('lib'));
+  assert.equal(vb6.qtypes.get('lib.cbase'), 3);
+});
+
+test('VB6: sources with no project file link only inside their own repository', () => {
+  const scanRepos = (files, repos) => {
+    const root = makeProject(files, { repos });
+    try { run('scan.mjs', root); return readJson(path.join(root, 'floorplan', '.cache', 'scan.json')); } finally { cleanup(root); }
+  };
+  const main = crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', 'Dim x As Object', 'Set x = New CRun', 'End Sub']);
+  const crun = crlf(['VERSION 1.0 CLASS', 'BEGIN', '  MultiUse = -1', 'END', 'Attribute VB_Name = "CRun"', 'Public Sub Y()', 'End Sub']);
+  // two repositories, neither has a project file: nothing is shared between them
+  assert.deepEqual(linksOf(scanRepos({ 'repoA/Main.bas': main, 'repoB/CRun.cls': crun }, ['repoA', 'repoB'])), []);   // today repoA/Main.bas -> repoB/CRun.cls
+  // inside one repository the loose files still read each other
+  assert.deepEqual(linksOf(scanRepos({ 'repoC/Main.bas': main, 'repoC/CRun.cls': crun, 'repoD/CRun.cls': crun }, ['repoC', 'repoD'])), ['repoC/Main.bas -> repoC/CRun.cls']);
+  // files outside any repository (no git at all) keep reading each other, as today
+  assert.deepEqual(linksOf(scanOf({ 'Main.bas': main, 'CRun.cls': crun })), ['Main.bas -> CRun.cls']);
 });
 
 test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
