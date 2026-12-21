@@ -106,6 +106,10 @@ const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n${VB_CO
 const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
 const ADO_LOCAL_HOST = /^(\(localdb\)|\(local\)|\.)$/i;
+// a VB6 connection string that names this machine is a development database: not reported (it is still hidden). Narrower than LOCAL_HOST on
+// purpose: db, database, postgres and the like can be real server names in an on-premises Visual Basic shop.
+const VB_THIS_MACHINE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
+const VB_HOST = /(?:Server|Host|Data Source|Address|Addr)\s*=\s*(?:tcp:)?([^;,"'\s]+)/gi;
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|db|postgres|mysql|redis|mongo|database|host\.docker\.internal)$/i;
 
 // Names that hold secrets (after camelCase → snake_case). Public-by-design keys are excluded below.
@@ -338,14 +342,20 @@ function findSecrets(src, f, out, maskLines) {
           if (body.length < 8 || body.length > VB_CONN_MAX || !VB_CONN_HINT.test(body)) continue;
           let end = 0;
           const ends = parts.map((l) => (end += l.text.length)); // where each literal ends in body
+          // the host each setting names, found once; a password belongs to the nearest host before it (a pointer moves on through them: a run can hold ~1400 passwords)
+          const hosts = [...body.matchAll(VB_HOST)].map((h) => ({ at: h.index, host: (h[1] || '').split(/[:\\]/)[0] }));
+          let hostIx = -1;
           // every password in it (one string can hold two connection strings: "…PWD=a" & _ "…PWD=b")
           for (const m of body.matchAll(VB_CONN_PASSWORD)) {
+            while (hostIx + 1 < hosts.length && hosts[hostIx + 1].at < m.index) hostIx++;
+            const host = hostIx >= 0 ? hosts[hostIx].host : '';
+            if (VB_THIS_MACHINE.test(host) || ADO_LOCAL_HOST.test(host)) continue;
             const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits
             const pw = (m[1] ?? m[2] ?? m[3]).trim();
             // a quoted value may hold spaces, so judge it without them ("your password here" stays prose); an unquoted one
             // runs to the next ";" and may be prose, so a space still means it is not a password
             const quoted = m[1] != null || m[2] != null;
-            if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
+            if (PLACEHOLDER.test(pw) || /^[:{<]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
             // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
             const held = [];
             let lo = 0, hi = ends.length; // the first literal that ends after the password starts (binary search: a run can hold ~1400 passwords)

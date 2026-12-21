@@ -89,3 +89,32 @@ test('VB6 masking: a long line or a long run of literals is read in linear time'
   assert.ok(Date.now() - t0 < 4000, `took ${Date.now() - t0} ms`);
 });
 
+test('VB6 masking: a password starting with $, % or & is hidden and reported, a variable is neither (#34)', () => {
+  for (const pw of ['$Zq7!mK2xQw', '%Zq7!mK2xQw', '&Zq7!mK2xQw']) {
+    const src = `cn = "DSN=orders;UID=sa;PWD=${pw}"`;
+    assert.ok(!leaks(src, 'Zq7!mK2xQw'), src);   // today: left in
+    assert.equal(secrets(src), 1, src);            // today: 0
+    assert.ok(!JSON.stringify(findIssues(src, vb())).includes('Zq7!'), 'the finding never shows the value');
+  }
+  // a variable handed along, a hash and a format placeholder are not passwords
+  for (const pw of ['$DB_PASSWORD', '%DB_PASSWORD%', '$(DbPassword)', '$2b$12$abcdefghijklmnopqrstuv', '%s', '{0}']) {
+    assert.equal(secrets(`cn = "DSN=orders;UID=sa;PWD=${pw}"`), 0, pw);
+  }
+});
+
+test('VB6 masking: a connection string for the local machine is hidden and not reported (#37), a remote one is both', () => {
+  for (const host of ['Server=localhost', 'Server=127.0.0.1', 'Server=.', 'Data Source=(local)', 'Data Source=(localdb)\\MSSQLLocalDB', 'Server=tcp:localhost,1433', 'Data Source=.\\SQLEXPRESS']) {
+    const src = `cn = "Provider=SQLOLEDB;${host};UID=sa;PWD=Sup3rS3cret!"`;
+    assert.equal(secrets(src), 0, host);                       // today: 1
+    assert.ok(!leaks(src, 'Sup3rS3cret'), host);               // masked all the same
+  }
+  for (const src of [
+    'cn = "Provider=SQLOLEDB;Server=db1.corp;UID=sa;PWD=Sup3rS3cret!"',
+    'cn = "Provider=SQLOLEDB;Server=db;UID=sa;PWD=Sup3rS3cret!"',                 // only this machine is exempt: a server that is called db, database or postgres is not
+    'cn = "Provider=SQLOLEDB;Data Source=database;UID=sa;PWD=Sup3rS3cret!"',
+    'cn = "DSN=orders;UID=sa;PWD=Sup3rS3cret!"',                                  // no host named: reported as before
+    'cn = "Provider=Microsoft.Jet.OLEDB.4.0;Data Source=C:\\data\\a.mdb;Jet OLEDB:Database Password=hunter2secret"',
+    'cn = "Server=localhost;UID=sa;PWD=Sup3rS3cret!" & "Server=prod1;UID=sa;PWD=An0therS3cret!"', // the nearest host before each password counts
+  ]) assert.equal(secrets(src), 1, src);
+});
+
