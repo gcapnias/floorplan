@@ -736,6 +736,40 @@ test('VB6: very long joined connection strings are read in linear time', () => {
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
+test('VB6: a numbered or trailing comment is not live code for Health, but masking still reads it', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const cn = '"DSN=orders;UID=sa;PWD=Sup3rS3cret!"';
+  // a comment after a line number or a statement was read as code
+  assert.equal(issues(`100 ' cn = ${cn}`).length, 0);
+  assert.equal(issues(`100 Rem cn = ${cn}`).length, 0);
+  assert.equal(issues('100 Rem sPassword = "Sup3rS3cret!"').length, 0);
+  assert.equal(issues(`x = 1 ' cn = ${cn}`).length, 0);
+  assert.equal(issues(`x = 1 : Rem cn = ${cn}`).length, 0);
+  assert.equal(issues('sPassword = "x" \' sPwd = "Sup3rS3cret!"').length, 0);
+  // live code, and an apostrophe inside a literal, stay found
+  assert.equal(issues(`100 cn = ${cn}`).length, 1);
+  assert.equal(issues('100 sPassword = "Sup3rS3cret!"').length, 1);
+  assert.equal(issues(`x = 1 : cn = ${cn}`).length, 1);
+  assert.equal(issues(`cn = ${cn} ' the live one`).length, 1);
+  assert.equal(issues('sPassword = "Sup3rS3cret!" \' the live one').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=it\'s#S3cret"').length, 1);
+  assert.equal(issues(`Remote = ${cn}`).length, 1);
+  // masking still hides the string, comment or not
+  for (const src of [`100 ' cn = ${cn}`, `100 Rem cn = ${cn}`, `x = 1 ' cn = ${cn}`, `x = 1 : Rem cn = ${cn}`]) assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src);
+});
+
+test('VB6: masking hides a password in a commented-out connection string, Health does not report it', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const cn = '"DSN=orders;UID=sa;PWD=Sup3rS3cret!"';
+  for (const src of [`' cn = ${cn}`, `Rem cn = ${cn}`, `100 ' cn = ${cn}`, `100 Rem cn = ${cn}`, `x = 1 ' cn = ${cn}`, `    ' cn = ${cn}`]) {
+    assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src);
+    assert.equal(issues(src).length, 0, src);
+  }
+  assert.equal(maskSecrets(`' cn = ${cn}`, vb6File), `' cn = "«hidden»"`);
+  // nothing to hide: returned as it is
+  for (const src of ["' opens the connection to the orders database", `' cn = "DSN=orders;UID=sa;PWD=<password>"`]) assert.equal(maskSecrets(src, vb6File), src);
+});
+
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
   assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
   assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));

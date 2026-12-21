@@ -241,10 +241,57 @@ function notAnAssignment(m, text, sqlish) {
   return sqlish && !q && /^password$/i.test(name) && /^[A-Za-z_]\w*$/.test(value) && /^\s*:["']/.test(whole.slice(name.length));
 }
 
+const isWordCode = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+
+/**
+ * Visual Basic 6 source with every comment blanked (spaces), offsets and line breaks kept, string literals left as they are:
+ * the opposite of `stripVb6` in vb6.mjs, whose state machine this mirrors (merging the two is a follow-up). `'` outside a
+ * literal starts a comment, `Rem` too where a statement starts (line start, after a numeric line label, or after `:` but
+ * not `:=`); a literal ends at its closing quote (`""` is a quote inside it) or at the end of the line.
+ */
+function blankVb6Comments(src) {
+  const n = src.length;
+  const out = [];
+  let from = 0, i = 0, stmt = true;
+  const blankTo = (a, b) => { out.push(src.slice(from, a), ' '.repeat(b - a)); from = b; };
+  const eol = (j) => { while (j < n) { const d = src.charCodeAt(j); if (d === 10 || d === 13) break; j++; } return j; };
+  while (i < n) {
+    const c = src.charCodeAt(i);
+    if (c === 10) { stmt = true; i++; }
+    else if (c === 32 || c === 9 || c === 13) i++;
+    else if (c === 34) {
+      let j = i + 1;
+      for (; j < n; j++) {
+        const d = src.charCodeAt(j);
+        if (d === 10 || d === 13) break;
+        if (d === 34) { if (src.charCodeAt(j + 1) === 34) j++; else break; }
+      }
+      i = src.charCodeAt(j) === 34 ? j + 1 : j;
+      stmt = false;
+    } else if (c === 39) { const j = eol(i); blankTo(i, j); i = j; }
+    else if (stmt && c >= 48 && c <= 57) { // a numeric line label leaves the statement still to start, unless it is the start of a word
+      let j = i + 1;
+      while (j < n) { const d = src.charCodeAt(j); if (d < 48 || d > 57) break; j++; }
+      stmt = !isWordCode(src.charCodeAt(j));
+      i = j;
+    }
+    else if (c === 58 && src.charCodeAt(i + 1) !== 61) { stmt = true; i++; }
+    else if (stmt && (c | 32) === 114 && (src.charCodeAt(i + 1) | 32) === 101 && (src.charCodeAt(i + 2) | 32) === 109 && !isWordCode(src.charCodeAt(i + 3))) { const j = eol(i); blankTo(i, j); i = j; }
+    else { stmt = false; i++; }
+  }
+  out.push(src.slice(from));
+  return out.join('');
+}
+
+// `maskLines`, when given, means findSecrets is called to mask text (maskSecrets), not to report: masking must hide a
+// password wherever it is written, so Visual Basic 6 comments are read as text then. Health findings skip them.
 function findSecrets(src, f, out, maskLines) {
   const at = lineIndex(src);
   const isTest = TEST_FILE.test(f.path) || EXAMPLE_FILE.test(f.path);
   const seenLines = new Set();
+  // Visual Basic 6 comments hold no live secrets (a commented-out connection string is still a leak in the repo, but it is
+  // dead code, and the assignment check below skips commented-out assignments too), so Health reads the code only
+  const code = f.lang === 'vb6' && !maskLines ? blankVb6Comments(src) : src;
   const add = (line, rec) => { if (seenLines.has(line)) return; seenLines.add(line); out.push({ k: 'secret', line, ...rec }); };
 
   for (const fm of FORMATS) {
@@ -264,9 +311,6 @@ function findSecrets(src, f, out, maskLines) {
       if (payload?.role !== 'service_role') continue; // "anon" keys are public by design
       add(at(m.index), { what: 'a Supabase service-role key (full access to your database, skipping all security rules)', svc: 'Supabase', sev: 'high', hint: mask(m[0]) });
     }
-    // Visual Basic 6 comment lines hold no live secrets (a commented-out connection string is still a leak in the repo, but the
-    // line is dead code, and the same rule skips commented-out assignments below), so the connection-string check reads the code only
-    const code = f.lang === 'vb6' ? src.replace(/^[ \t]*(?:'|rem\b).*$/gim, (c) => ' '.repeat(c.length)) : src;
     for (const m of code.matchAll(ADO_CONN)) {
       const host = (/(?:Server|Host|Data Source|Address|Addr)\s*=\s*(?:tcp:)?([^;,"'\s]+)/i.exec(m[0])?.[1] || '').split(/[:\\]/)[0];
       const pw = m[1].trim();
@@ -310,7 +354,7 @@ function findSecrets(src, f, out, maskLines) {
   if (isTest || f.category === 'docs') return;
 
   // Assignments: api_key = "…", "password": "…", PASSWORD=… (config files may leave values unquoted).
-  const lines = src.split('\n');
+  const lines = code.split('\n');
   const inDoc = docLines(src, f.lang);
   // CI / docker-compose database containers get throwaway passwords
   const throwawayDb = /(^|\/)\.github\/|(^|\/)(docker-)?compose[\w.-]*\.ya?ml$/i.test(f.path);
@@ -319,7 +363,7 @@ function findSecrets(src, f, out, maskLines) {
   const sqlish = ['shell', 'sql'].includes(f.lang) || /\.(sh|bash|sql|psql)$/i.test(f.path);
   lines.forEach((text, i) => {
     // (in SQL, and in the SQL a shell script hands to psql, a line starting with -- is a comment)
-    if (text.length > 400 || ENV_LOOKUP.test(text) || PUBLIC_TOKEN_LINE.test(text) || inDoc.has(i + 1) || /^\s*(#|\/\/|\*|\/\*|<!--)/.test(text) || (f.lang === 'vb6' && /^\s*(?:'|rem\b)/i.test(text)) || (sqlish && /^\s*--\s/.test(text))) return;
+    if (text.length > 400 || ENV_LOOKUP.test(text) || PUBLIC_TOKEN_LINE.test(text) || inDoc.has(i + 1) || /^\s*(#|\/\/|\*|\/\*|<!--)/.test(text) || (sqlish && /^\s*--\s/.test(text))) return;
     const pairs = [...text.matchAll(quoted)].filter((m) => !notAnAssignment(m, text, sqlish)).map((m) => [m[2], m[4]]);
     if (!pairs.length && (f.category === 'config' && CONFIG_LANGS.has(f.lang))) { const u = unquoted.exec(text); if (u) pairs.push([u[1], u[2]]); }
     for (const [name, value] of pairs) {
