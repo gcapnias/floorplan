@@ -237,6 +237,8 @@ const TOKEN = /(?<![\w])[A-Za-z_]\w*/g;
 // the word before a name that says it is a type or a class: `New CMsg`, `x As CMsg`, `Implements CMsg`; `Is` does so only in `TypeOf x Is CMsg`.
 // `Load frmMain`, `Unload frmMain` and a plain `x Is y` take a value, which a local or a parameter of that name shadows
 const TYPE_BEFORE = new Set(['new', 'as', 'implements']);
+// the words after which a name is a line label to jump to, not a name the file uses
+const JUMP_BEFORE = new Set(['goto', 'gosub', 'resume']);
 
 /**
  * The names a file's code uses, for linking it to the files that define them:
@@ -270,10 +272,16 @@ function readNames(source, at, firstLine) {
     if (typeIs) typeOfOpen = false;
     else if (l === 'typeof' && !dotBefore) typeOfOpen = true;
     const typeCtx = dotBefore ? !!(adjacent && prev.typeCtx && before === '.') : !!(adjacent && (TYPE_BEFORE.has(prev.l) || prev.typeIs));
-    if (!dotBefore && !named) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
-    if (typeCtx && !dotBefore && !types.has(l)) types.set(l, firstLine + at(start) - 1);
+    // a label is the first thing on its line, followed by a colon (`x = 1: Cleanup` calls it); a jump target follows GoTo, GoSub or Resume, or a comma after one (`On n GoTo A, B`)
+    let c = b - 1;
+    while (before === ',' && c >= 0 && (code[c] === ' ' || code[c] === '\t')) c--;
+    const jump = !dotBefore && ((adjacent && JUMP_BEFORE.has(prev.l)) || (before === ',' && !!prev?.jump && prev.end === c + 1));
+    const label = !dotBefore && before === '\n' && after === ':' && code[a + 1] !== '=';
+    const ref = !dotBefore && !named && !jump && !label;
+    if (ref) { if (!bare.has(l)) bare.set(l, firstLine + at(start) - 1); if (after === '.') qual.add(l); }
+    if (typeCtx && !dotBefore && !jump && !label && !types.has(l)) types.set(l, firstLine + at(start) - 1);
     if (typeCtx && dotBefore && prev.direct && !qtypes.has(`${prev.l}.${l}`)) qtypes.set(`${prev.l}.${l}`, firstLine + at(start) - 1);
-    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore, typeIs };
+    prev = { l, end, typeCtx: typeCtx && after === '.', direct: typeCtx && !dotBefore, typeIs, jump };
   }
   return { bare, qual, types, qtypes };
 }

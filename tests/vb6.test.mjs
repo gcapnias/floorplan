@@ -449,6 +449,17 @@ test('VB6: Load and Unload operands and a plain Is comparison are values a local
   assert.deepEqual(links('Public Sub Go(b As Object)', 'If b Is Nothing Then', 'End If', 'End Sub'), []);
 });
 
+test('VB6: a label and a GoTo, GoSub or Resume target are not names a module exports; a real call of the same spelling still links', () => {
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Util; Util.bas', 'Module=Main; Main.bas']),
+    'Util.bas': crlf(['Attribute VB_Name = "Util"', 'Public Sub Cleanup()', 'End Sub']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', ...body, 'End Sub']),
+  }));
+  for (const body of [['On Error GoTo Cleanup', 'x = 1', 'Cleanup:'], ['Cleanup:'], ['GoTo Cleanup'], ['GoSub Cleanup', 'Exit Sub', 'Cleanup:', 'Return'], ['Resume Cleanup'],
+    ['If x Then GoTo Cleanup'], ['On n GoTo Retry, Cleanup', 'Retry:'], ['Cleanup: Debug.Print 1'], ['On Error Resume Next']]) assert.deepEqual(links(...body), [], body.join(' / '));
+  for (const body of [['Cleanup'], ['Call Cleanup'], ['x = 1: Cleanup'], ['x = 1: Cleanup: y = 2'], ['Call Cleanup', 'GoTo Cleanup', 'Cleanup:']]) assert.deepEqual(links(...body), ['Main.bas -> Util.bas'], body.join(' / '));
+});
+
 test('VB6: a local, a parameter or a control with a module\'s name does not link to the module', () => {
   const scan = scanOf({
     'App.vbp': crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', 'Module=modUtil; modUtil.bas', 'Form=frmHelp; frmHelp.frm', 'Module=Help; Help.bas', 'Module=Par; Par.bas']),
