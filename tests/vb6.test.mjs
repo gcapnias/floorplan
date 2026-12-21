@@ -119,6 +119,17 @@ test('VB6: an Apex .cls with the brace of an enum on the next line, or a wrapped
     "Public Enum Season ' the seasons\r\n  Winter\r\nEnd Enum\r\n", 'Private Type Pt\r\n  x As Long\r\nEnd Type\r\n']) assert.ok(looksLikeVb6(vb), vb);
 });
 
+test('VB6: a .ctl, .frm, .dsr, .pag or .dob without VB6 designer text is not read as VB6', () => {
+  const loader = "LOAD DATA\nINFILE 'emp.dat'\nINTO TABLE emp\nFIELDS TERMINATED BY ','\n(empno, ename, job)\n";
+  const control = crlf(['VERSION 5.00', 'Begin VB.UserControl ucGauge', 'End', 'Attribute VB_Name = "ucGauge"', 'Public Sub Hi()', 'End Sub']);
+  const scan = scanOf({
+    'App.vbp': crlf(['Type=Exe', 'UserControl=ucGauge.ctl']), 'ucGauge.ctl': control,
+    'load/emp.ctl': loader, 'notes/Readme.frm': 'plain notes\nnothing here\n', 'x/a.dsr': 'plain\n', 'x/a.pag': 'plain\n', 'x/a.dob': 'plain\n',
+  });
+  assert.deepEqual(scan.files.filter((f) => f.lang === 'vb6').map((f) => f.path).sort(), ['App.vbp', 'ucGauge.ctl']);
+  for (const p of ['load/emp.ctl', 'notes/Readme.frm', 'x/a.dsr', 'x/a.pag', 'x/a.dob']) assert.deepEqual([file(scan, p).category, file(scan, p).lang, file(scan, p).loc], ['other', null, 0], p);
+});
+
 // ---------- stripping comments and strings ----------
 
 test('VB6: comments, Rem lines and string contents are blanked, and nothing shifts', () => {

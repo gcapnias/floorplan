@@ -20,6 +20,8 @@ const VB6_LOOKS = /^[ \t]*(?:Attribute[ \t]+VB_|VERSION[ \t]+\d+\.\d+|Option[ \t
 /** True when the text reads like Visual Basic 6 (checked on the first 20 KB), for the extensions other languages share. */
 export const looksLikeVb6 = (src) => VB6_LOOKS.test(src.slice(0, 20000));
 export const AMBIGUOUS_EXT = /\.(cls|bas)$/i;
+/** The designer files (forms, user controls, designers, property pages, user documents): VB6 only when they carry VB6 text. */
+export const DESIGNER_EXT = /\.(frm|ctl|dsr|pag|dob)$/i;
 // what other languages' .cls and .bas files look like: braces and semicolons ending lines (Apex, C-style), or LaTeX commands
 const FOREIGN = /[{};][ \t]*\r?$|^\\[A-Za-z]+/m;
 /** True when a .cls or .bas file is more likely Apex, LaTeX or another language than VB6: it doesn't read as VB6 and does read as something else. */
