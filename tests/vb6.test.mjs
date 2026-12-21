@@ -716,7 +716,7 @@ test('VB6: joined literals keep every password found, even two in one run, a lon
   const two = 'a = "DSN=a;UID=sa;PWD=Sup3rS3cret!" & _\r\n "DSN=b;UID=sa;PWD=Hunter2xyzzy!"';
   assert.deepEqual(issues(two).map((i) => i.line), [1, 2]);
   assert.ok(!/Sup3r|Hunter2/.test(maskSecrets(two, vb6File)));
-  // a connection string chained to more than 600 characters of other text is read literal by literal, as before
+  // a connection string chained to a long text (once more than the old 600 characters) is found on the line where its password is
   const long = 'a = "' + 'x'.repeat(590) + '" & _\r\n "DSN=a;UID=sa;PWD=Sup3rS3cret!"';
   assert.deepEqual(issues(long).map((i) => i.line), [2]);
   assert.ok(!/Sup3r/.test(maskSecrets(long, vb6File)));
@@ -733,6 +733,115 @@ test('VB6: very long joined connection strings are read in linear time', () => {
   const lines = 'x = "Server=a;" & _\r\n' + ' "Server=a;" & _\r\n'.repeat(100000) + ' "z"';
   assert.equal(findIssues(chain, vb6File).filter((i) => i.k === 'secret').length, 0);
   assert.equal(findIssues(lines, vb6File).filter((i) => i.k === 'secret').length, 0);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
+test('VB6: a numbered or trailing comment is not live code for Health, but masking still reads it', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const cn = '"DSN=orders;UID=sa;PWD=Sup3rS3cret!"';
+  // a comment after a line number or a statement was read as code
+  assert.equal(issues(`100 ' cn = ${cn}`).length, 0);
+  assert.equal(issues(`100 Rem cn = ${cn}`).length, 0);
+  assert.equal(issues('100 Rem sPassword = "Sup3rS3cret!"').length, 0);
+  assert.equal(issues(`x = 1 ' cn = ${cn}`).length, 0);
+  assert.equal(issues(`x = 1 : Rem cn = ${cn}`).length, 0);
+  assert.equal(issues('sPassword = "x" \' sPwd = "Sup3rS3cret!"').length, 0);
+  // live code, and an apostrophe inside a literal, stay found
+  assert.equal(issues(`100 cn = ${cn}`).length, 1);
+  assert.equal(issues('100 sPassword = "Sup3rS3cret!"').length, 1);
+  assert.equal(issues(`x = 1 : cn = ${cn}`).length, 1);
+  assert.equal(issues(`cn = ${cn} ' the live one`).length, 1);
+  assert.equal(issues('sPassword = "Sup3rS3cret!" \' the live one').length, 1);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=it\'s#S3cret"').length, 1);
+  assert.equal(issues(`Remote = ${cn}`).length, 1);
+  // masking still hides the string, comment or not
+  for (const src of [`100 ' cn = ${cn}`, `100 Rem cn = ${cn}`, `x = 1 ' cn = ${cn}`, `x = 1 : Rem cn = ${cn}`]) assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src);
+});
+
+test('VB6: masking hides a password in a commented-out connection string, Health does not report it', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const cn = '"DSN=orders;UID=sa;PWD=Sup3rS3cret!"';
+  for (const src of [`' cn = ${cn}`, `Rem cn = ${cn}`, `100 ' cn = ${cn}`, `100 Rem cn = ${cn}`, `x = 1 ' cn = ${cn}`, `    ' cn = ${cn}`]) {
+    assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src);
+    assert.equal(issues(src).length, 0, src);
+  }
+  assert.equal(maskSecrets(`' cn = ${cn}`, vb6File), `' cn = "«hidden»"`);
+  // nothing to hide: returned as it is
+  for (const src of ["' opens the connection to the orders database", `' cn = "DSN=orders;UID=sa;PWD=<password>"`]) assert.equal(maskSecrets(src, vb6File), src);
+});
+
+test('VB6: a line with one hidden value still has its other connection string passwords hidden', () => {
+  const hidden = (src, ...parts) => { const m = maskSecrets(src, vb6File); for (const p of parts) assert.ok(!m.includes(p), `${p} left in ${JSON.stringify(m)}`); return m; };
+  hidden('sPassword = "Sup3rS3cret!" : cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', 'Sup3rS3cret', 'An0therS3cret');
+  hidden('cn = "DSN=orders;UID=sa;PWD=An0therS3cret!" : ApiKey = "abcDEF123456ghiJKL"', 'An0therS3cret');
+  hidden('cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!" : sPassword = "Zq7!mK2xQw"', 'Sup3rS3cret', 'Zq7!mK2xQw');
+  // a commented-out connection string on a line that already holds a hidden value
+  hidden('sPassword = "Sup3rS3cret!" \' cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', 'Sup3rS3cret', 'An0therS3cret');
+  // stable, and nothing else is touched
+  const once = maskSecrets('sPassword = "Sup3rS3cret!" : cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', vb6File);
+  assert.equal(maskSecrets(once, vb6File), once);
+  assert.equal(maskSecrets('x = 1 : Call Log("done")', vb6File), 'x = 1 : Call Log("done")');
+  // a line whose literals are all hidden already is left as it is: code before the value is not a value
+  assert.equal(maskSecrets('x = 1 : sPassword = "Sup3rS3cret!"', vb6File), 'x = 1 : sPassword = "«hidden»"');
+  assert.equal(maskSecrets('Label: sPassword = "Sup3rS3cret!"', vb6File), 'Label: sPassword = "«hidden»"');
+  // another language keeps its behavior
+  const js = { path: 'a.js', lang: 'javascript', category: 'code' };
+  const line = 'const password = "Sup3rS3cret!", other = "keep me";';
+  assert.equal(maskSecrets(line, js), maskSecrets(maskSecrets(line, js), js));
+});
+
+test('VB6: a connection string over 600 characters is found and hidden, whether one literal or joined', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const pad = 'a=b;'.repeat(150);
+  for (const src of [
+    `cn = "DSN=orders;UID=sa;${pad}PWD=Sup3rS3cret!"`,
+    `cn = "DSN=orders;UID=sa;" & "${pad}" & "PWD=Sup3rS3cret!"`,
+    `cn = "DSN=orders;UID=sa;" & _\r\n   "${pad}" & _\r\n   "PWD=Sup3rS3cret!"`,
+    `cn = "Provider=SQLOLEDB;" & "${pad}" & "Password=Sup3rS3cret!"`,
+  ]) {
+    assert.equal(issues(src).length, 1, src.slice(0, 50));
+    assert.equal(issues(src)[0].what, 'a database password inside a connection string');
+    assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src.slice(0, 50));
+    assert.ok(!JSON.stringify(issues(src)).includes('Sup3rS3cret'));
+  }
+  assert.equal(issues(`cn = "Server=a;${pad}" & sPwd`).length, 0);
+  assert.equal(issues(`cn = "${pad}PWD=Sup3rS3cret!"`).length, 0); // no connection setting in it
+  // bounded: runs just under the limit (decoded about 19600 and 18000 characters) made of many literals that each hold a password, one literal of that size, and the same shapes just over the limit
+  const t0 = Date.now();
+  const many = (n) => 'cn = "Server=a;" & ' + '"x;PWD=Zq7!mK2x" & '.repeat(n) + '"z"';
+  const one = (n) => 'cn = "Server=a;' + ';PWD=Zq7!mK2x'.repeat(n) + '"';
+  const hollow = 'cn = "Server=a;" & ' + '"" & '.repeat(40000) + '"x;PWD=Zq7!mK2x" & '.repeat(1400) + '"z"'; // empty literals add no length, so the bound does not limit them
+  for (const src of [many(1400), one(1500), many(1600), one(1800), hollow]) { findIssues(src, vb6File); maskSecrets(src, vb6File); }
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
+test('VB6: a quoted connection string password with a space is found and hidden', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const dq = 'cn = "DSN=orders;UID=sa;PWD=""Sup3r S3cret!"""';
+  const sq = "cn = \"DSN=orders;UID=sa;PWD='Sup3r S3cret!'\"";
+  for (const src of [dq, sq]) {
+    assert.equal(issues(src).length, 1, src);
+    assert.equal(issues(src)[0].what, 'a database password inside a connection string');
+    assert.ok(!/Sup3r|S3cret/.test(maskSecrets(src, vb6File)), src);
+    assert.ok(!JSON.stringify(issues(src)).includes('Sup3r'));
+  }
+  // prose, placeholders and unquoted values with spaces stay quiet
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""please enter it"""').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""your password here"""').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=Sup3r S3cret!"').length, 0);
+  // a quoted password without a space is found as before
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""Sup3rS3cret!"""').length, 1);
+});
+
+test('VB6: a long run of spaces after & or + is read in linear time', () => {
+  const t0 = Date.now();
+  for (const tail of [' '.repeat(80000), ' \t'.repeat(40000)]) {
+    findIssues('x = "a" &' + tail, vb6File);
+    findIssues('x = "a" +' + tail + 'y', vb6File);
+    findIssues('x = "a"' + tail + '&' + tail, vb6File); // spaces before the operator too
+    maskSecrets('x = "a" &' + tail, vb6File);
+  }
+  findIssues('x = "a" &' + ' '.repeat(40000) + '_' + ' '.repeat(40000), vb6File);
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
