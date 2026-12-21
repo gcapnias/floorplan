@@ -334,7 +334,10 @@ function findSecrets(src, f, out, maskLines) {
           for (const m of body.matchAll(VB_CONN_PASSWORD)) {
             const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits
             const pw = (m[1] ?? m[2] ?? m[3]).trim();
-            if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(pw, 'password')) continue;
+            // a quoted value may hold spaces, so judge it without them ("your password here" stays prose); an unquoted one
+            // runs to the next ";" and may be prose, so a space still means it is not a password
+            const quoted = m[1] != null || m[2] != null;
+            if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
             // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
             let from = 0;
             const held = [];

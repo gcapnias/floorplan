@@ -787,6 +787,24 @@ test('VB6: a line with one hidden value still has its other connection string pa
   assert.equal(maskSecrets(line, js), maskSecrets(maskSecrets(line, js), js));
 });
 
+test('VB6: a quoted connection string password with a space is found and hidden', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const dq = 'cn = "DSN=orders;UID=sa;PWD=""Sup3r S3cret!"""';
+  const sq = "cn = \"DSN=orders;UID=sa;PWD='Sup3r S3cret!'\"";
+  for (const src of [dq, sq]) {
+    assert.equal(issues(src).length, 1, src);
+    assert.equal(issues(src)[0].what, 'a database password inside a connection string');
+    assert.ok(!/Sup3r|S3cret/.test(maskSecrets(src, vb6File)), src);
+    assert.ok(!JSON.stringify(issues(src)).includes('Sup3r'));
+  }
+  // prose, placeholders and unquoted values with spaces stay quiet
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""please enter it"""').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""your password here"""').length, 0);
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=Sup3r S3cret!"').length, 0);
+  // a quoted password without a space is found as before
+  assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""Sup3rS3cret!"""').length, 1);
+});
+
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
   assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
   assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
