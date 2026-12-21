@@ -829,6 +829,18 @@ test('VB6: a quoted connection string password with a space is found and hidden'
   assert.equal(issues('cn = "DSN=orders;UID=sa;PWD=""Sup3rS3cret!"""').length, 1);
 });
 
+test('VB6: a long run of spaces after & or + is read in linear time', () => {
+  const t0 = Date.now();
+  for (const tail of [' '.repeat(80000), ' \t'.repeat(40000)]) {
+    findIssues('x = "a" &' + tail, vb6File);
+    findIssues('x = "a" +' + tail + 'y', vb6File);
+    findIssues('x = "a"' + tail + '&' + tail, vb6File); // spaces before the operator too
+    maskSecrets('x = "a" &' + tail, vb6File);
+  }
+  findIssues('x = "a" &' + ' '.repeat(40000) + '_' + ' '.repeat(40000), vb6File);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
   assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
   assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));

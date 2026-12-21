@@ -93,13 +93,14 @@ const VB_CONN_HINT = /\b(?:Provider|Driver|DSN|Server|Data Source|Initial Catalo
 const VB_CONN_PASSWORD = /(?:^|;)[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^;"\n]{1,200}))/gid;
 // a Visual Basic 6 string literal ("" is an escaped quote; a literal ends at the end of the line), and a run of them joined
 // with & or + (each operator may have a " _" line continuation before or after it). Needing an operator between two
-// literals keeps the run regex linear on a hostile file.
+// literals keeps the run regex linear on a hostile file, and so does one whitespace run after the operator: with two adjacent
+// [ \t]* a line of n spaces could be split between them n^2/2 ways.
 const VB_LIT = String.raw`"(?:[^"\r\n]|"")*"`;
 const VB_LITS = new RegExp(VB_LIT, 'g');
 // the longest connection string (decoded characters) that is read as one string; a longer run is read literal by literal, and a literal
 // over this is skipped, so the work per run stays one pass over at most this many characters
 const VB_CONN_MAX = 20000;
-const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n)?[ \t]*[&+][ \t]*(?:_[ \t]*\r?\n)?[ \t]*${VB_LIT})*`, 'g');
+const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n)?[ \t]*[&+](?:[ \t]*_[ \t]*\r?\n)?[ \t]*${VB_LIT})*`, 'g');
 const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
 const ADO_LOCAL_HOST = /^(\(localdb\)|\(local\)|\.)$/i;
