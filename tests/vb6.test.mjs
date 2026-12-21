@@ -781,6 +781,9 @@ test('VB6: a line with one hidden value still has its other connection string pa
   const once = maskSecrets('sPassword = "Sup3rS3cret!" : cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', vb6File);
   assert.equal(maskSecrets(once, vb6File), once);
   assert.equal(maskSecrets('x = 1 : Call Log("done")', vb6File), 'x = 1 : Call Log("done")');
+  // a line whose literals are all hidden already is left as it is: code before the value is not a value
+  assert.equal(maskSecrets('x = 1 : sPassword = "Sup3rS3cret!"', vb6File), 'x = 1 : sPassword = "«hidden»"');
+  assert.equal(maskSecrets('Label: sPassword = "Sup3rS3cret!"', vb6File), 'Label: sPassword = "«hidden»"');
   // another language keeps its behavior
   const js = { path: 'a.js', lang: 'javascript', category: 'code' };
   const line = 'const password = "Sup3rS3cret!", other = "keep me";';
@@ -807,7 +810,8 @@ test('VB6: a connection string over 600 characters is found and hidden, whether 
   const t0 = Date.now();
   const many = (n) => 'cn = "Server=a;" & ' + '"x;PWD=Zq7!mK2x" & '.repeat(n) + '"z"';
   const one = (n) => 'cn = "Server=a;' + ';PWD=Zq7!mK2x'.repeat(n) + '"';
-  for (const src of [many(1400), one(1500), many(1600), one(1800)]) { findIssues(src, vb6File); maskSecrets(src, vb6File); }
+  const hollow = 'cn = "Server=a;" & ' + '"" & '.repeat(40000) + '"x;PWD=Zq7!mK2x" & '.repeat(1400) + '"z"'; // empty literals add no length, so the bound does not limit them
+  for (const src of [many(1400), one(1500), many(1600), one(1800), hollow]) { findIssues(src, vb6File); maskSecrets(src, vb6File); }
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 

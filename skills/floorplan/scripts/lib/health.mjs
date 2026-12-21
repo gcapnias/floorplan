@@ -249,7 +249,7 @@ const isWordCode = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 
 
 /**
  * Visual Basic 6 source with every comment blanked (spaces), offsets and line breaks kept, string literals left as they are:
- * the opposite of `stripVb6` in vb6.mjs, whose state machine this mirrors (merging the two is a follow-up). `'` outside a
+ * the opposite of `stripVb6` in vb6.mjs, whose state machine this mirrors (merging the two is a follow-up; until then change them together). `'` outside a
  * literal starts a comment, `Rem` too where a statement starts (line start, after a numeric line label, or after `:` but
  * not `:=`); a literal ends at its closing quote (`""` is a quote inside it) or at the end of the line.
  */
@@ -334,6 +334,8 @@ function findSecrets(src, f, out, maskLines) {
         for (const parts of whole <= VB_CONN_MAX ? [lits] : lits.map((l) => [l])) {
           const body = parts.map((l) => l.text).join('');
           if (body.length < 8 || body.length > VB_CONN_MAX || !VB_CONN_HINT.test(body)) continue;
+          let end = 0;
+          const ends = parts.map((l) => (end += l.text.length)); // where each literal ends in body
           // every password in it (one string can hold two connection strings: "…PWD=a" & _ "…PWD=b")
           for (const m of body.matchAll(VB_CONN_PASSWORD)) {
             const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits
@@ -343,9 +345,10 @@ function findSecrets(src, f, out, maskLines) {
             const quoted = m[1] != null || m[2] != null;
             if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
             // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
-            let from = 0;
             const held = [];
-            for (const l of parts) { if (from < g[1] && from + l.text.length > g[0]) held.push(l.line); from += l.text.length; }
+            let lo = 0, hi = ends.length; // the first literal that ends after the password starts (binary search: a run can hold ~1400 passwords)
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (ends[mid] > g[0]) hi = mid; else lo = mid + 1; }
+            for (let k = lo; k < parts.length && ends[k] - parts[k].text.length < g[1]; k++) held.push(parts[k].line);
             for (const line of held.slice(1)) maskLines?.add(line);
             add(held[0], { what: 'a database password inside a connection string', svc: 'your database', sev: 'high', hint: mask(pw, true) });
           }
@@ -430,6 +433,7 @@ export function maskSecrets(src, file) {
     // (a VB6 literal ends at its closing quote even when the password holds an apostrophe, so read VB6 lines by literal)
     const vb = where.lang === 'vb6' ? lines[i].replace(VB_LITS, `"${HIDDEN}"`) : lines[i];
     if (vb !== lines[i]) { lines[i] = vb; continue; }
+    if (where.lang === 'vb6' && lines[i].includes(HIDDEN)) continue; // every literal on it is hidden already: the rest is code, not a value
     lines[i] = lines[i].replace(/(["'`])[^"'`\n]*\1/g, `$1${HIDDEN}$1`).replace(/^(\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*[:=]\s*)([^\s#'"`].*)$/, `$1${HIDDEN}`);
   }
   return lines.join('\n');
