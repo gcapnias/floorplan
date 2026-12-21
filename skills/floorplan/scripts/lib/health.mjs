@@ -100,10 +100,16 @@ const VB_LITS = new RegExp(VB_LIT, 'g');
 // the longest connection string (decoded characters) that is read as one string; a longer run is read literal by literal, and a literal
 // over this is skipped, so the work per run stays one pass over at most this many characters
 const VB_CONN_MAX = 20000;
-const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n)?[ \t]*[&+](?:[ \t]*_[ \t]*\r?\n)?[ \t]*${VB_LIT})*`, 'g');
+// After a continuation a comment marker (' or Rem) may come first, so a commented-out string over two lines is one run too (masking reads comments as text).
+const VB_CONT_COMMENT = String.raw`(?:[ \t]*(?:'|[Rr][Ee][Mm](?=[ \t])))?`;
+const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n${VB_CONT_COMMENT})?[ \t]*[&+](?:[ \t]*_[ \t]*\r?\n${VB_CONT_COMMENT})?[ \t]*${VB_LIT})*`, 'g');
 const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
 const ADO_LOCAL_HOST = /^(\(localdb\)|\(local\)|\.)$/i;
+// a VB6 connection string that names this machine is a development database: not reported (it is still hidden). Narrower than LOCAL_HOST on
+// purpose: db, database, postgres and the like can be real server names in an on-premises Visual Basic shop.
+const VB_THIS_MACHINE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
+const VB_HOST = /(?:Server|Host|Data Source|Address|Addr)\s*=\s*(?:tcp:)?([^;,"'\s]+)/gi;
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|db|postgres|mysql|redis|mongo|database|host\.docker\.internal)$/i;
 
 // Names that hold secrets (after camelCase → snake_case). Public-by-design keys are excluded below.
@@ -336,14 +342,21 @@ function findSecrets(src, f, out, maskLines) {
           if (body.length < 8 || body.length > VB_CONN_MAX || !VB_CONN_HINT.test(body)) continue;
           let end = 0;
           const ends = parts.map((l) => (end += l.text.length)); // where each literal ends in body
+          // the host each setting names, found once; a password belongs to the nearest host before it (a pointer moves on through them: a run can hold ~1400 passwords)
+          const hosts = [...body.matchAll(VB_HOST)].map((h) => ({ at: h.index, host: (h[1] || '').split(/[:\\]/)[0] }));
+          let hostIx = -1;
           // every password in it (one string can hold two connection strings: "…PWD=a" & _ "…PWD=b")
           for (const m of body.matchAll(VB_CONN_PASSWORD)) {
+            while (hostIx + 1 < hosts.length && hosts[hostIx + 1].at < m.index) hostIx++;
+            const host = hostIx >= 0 ? hosts[hostIx].host : '';
+            if (VB_THIS_MACHINE.test(host) || ADO_LOCAL_HOST.test(host)) continue;
             const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits
             const pw = (m[1] ?? m[2] ?? m[3]).trim();
             // a quoted value may hold spaces, so judge it without them ("your password here" stays prose); an unquoted one
             // runs to the next ";" and may be prose, so a space still means it is not a password
             const quoted = m[1] != null || m[2] != null;
-            if (PLACEHOLDER.test(pw) || /^[:$%{<&]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
+            // unlike the ADO check below, $ % & do not start a placeholder here: VB6 does not interpolate a string literal, and valueLooksReal rejects $VAR, %VAR% and hashes
+            if (PLACEHOLDER.test(pw) || /^[:{<]/.test(pw) || !valueLooksReal(quoted ? pw.replace(/\s+/g, '') : pw, 'password')) continue;
             // the finding sits on the line where the password starts; when it goes on over more lines, maskSecrets hides those too
             const held = [];
             let lo = 0, hi = ends.length; // the first literal that ends after the password starts (binary search: a run can hold ~1400 passwords)
@@ -409,6 +422,32 @@ const count = (s, re) => (s.match(re) || []).length;
 // generated: upper and lower case letters and digits all through it, not words (CamelCase names, paths) or a year
 const looksGenerated = (v) => count(v, /\d+/g) >= 3 && count(v, /\d/g) >= 4 && count(v, /[A-Z]/g) >= 4 && count(v, /[a-z]/g) >= 4
   && count(v, /[A-Z][a-z]{3,}/g) < 3 && entropy(v) >= 4;
+// Visual Basic 6 masking does not borrow Health's report rules (path, placeholder, prefix, valueLooksReal): a guard that avoids a false report
+// would leave a leak. A run of joined literals is hidden when its decoded text holds Password= or Pwd= and a value, or when it is assigned to
+// a secret-named variable. An empty literal holds nothing to hide and is left as it is.
+const VB_KEY_VALUE = /(?:Password|Pwd)\s*=\s*[^;\s]/i;
+const VB_ASSIGN_TAIL = /(?:^|[^\w])\.?([A-Za-z_]\w*)\s*:?=\s*$/;
+function maskVb6Runs(src) {
+  return src.replace(VB_JOINED, (run, offset, whole) => {
+    const before = whole.slice(Math.max(0, offset - 120), offset); // a name is read from the 120 characters before the run, so a long line of runs costs no more than a short one
+    const tail = VB_ASSIGN_TAIL.exec(before.slice(before.lastIndexOf('\n') + 1));
+    const hideAll = !!tail && SECRET_NAME.test(snake(tail[1]));
+    const text = (lit) => lit.slice(1, -1).replace(/""/g, '"');
+    const lits = [...run.matchAll(VB_LITS)].map((l) => l[0]);
+    const total = lits.reduce((n, l) => n + l.length, 0);
+    if (total <= VB_CONN_MAX) {
+      if (!hideAll && !VB_KEY_VALUE.test(lits.map(text).join(''))) return run;
+      return run.replace(VB_LITS, (l) => l === '""' ? l : '"' + HIDDEN + '"');
+    }
+    return run.replace(VB_LITS, (l) => l !== '""' && (hideAll || VB_KEY_VALUE.test(text(l))) ? '"' + HIDDEN + '"' : l);
+  });
+}
+// a doc comment is prose, not a literal: after the runs, the value of an unquoted Password= or Pwd= is hidden too
+const VB_DOC_KEY = /\b(Password|Pwd)(\s*=\s*)(?:\{[^}\n]*\}|"[^"\n]*"|[^;\s"']+)/gi;
+/** A Visual Basic 6 comment's text (comment marks already taken off), with connection string passwords hidden. */
+export function maskVb6Doc(text) {
+  return maskVb6Runs(String(text)).replace(VB_DOC_KEY, (m, k, eq) => k + eq + HIDDEN);
+}
 export function maskSecrets(src, file) {
   const prose = !file || typeof file !== 'object';
   const where = prose ? { path: '', lang: 'env', category: 'config' } : file;
@@ -416,6 +455,7 @@ export function maskSecrets(src, file) {
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, `${HIDDEN} (a private key)`);
   for (const fm of FORMATS) out = out.replace(fm.re, HIDDEN);
   out = out.replace(JWT, HIDDEN).replace(DB_URL, (m, user, pw) => m.replace(`:${pw}@`, `:${HIDDEN}@`));
+  if (where.lang === 'vb6') out = maskVb6Runs(out); // before QUOTED_ASSIGN, which would cut a joined string in two
   out = out.replace(QUOTED_ASSIGN, (m, q, name, op, q2, value) => value && SECRET_NAME.test(snake(name.split('.').pop())) ? `${q}${name}${q}${op}${q2}${HIDDEN}${q2}` : m);
   out = out.replace(RANDOM_LOOKING, (m, q, v) => /\d/.test(v) && /[A-Za-z]/.test(v) && entropy(v) >= 4 ? `${q}${HIDDEN}${q}` : m);
   if (prose) out = out.replace(BARE_RANDOM, (v) => looksGenerated(v) ? HIDDEN : v);
