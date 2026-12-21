@@ -96,6 +96,9 @@ const VB_CONN_PASSWORD = /(?:^|;)[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|
 // literals keeps the run regex linear on a hostile file.
 const VB_LIT = String.raw`"(?:[^"\r\n]|"")*"`;
 const VB_LITS = new RegExp(VB_LIT, 'g');
+// the longest connection string (decoded characters) that is read as one string; a longer run is read literal by literal, and a literal
+// over this is skipped, so the work per run stays one pass over at most this many characters
+const VB_CONN_MAX = 20000;
 const VB_JOINED = new RegExp(String.raw`${VB_LIT}(?:(?:[ \t]*_[ \t]*\r?\n)?[ \t]*[&+][ \t]*(?:_[ \t]*\r?\n)?[ \t]*${VB_LIT})*`, 'g');
 const ADO_CONN = /\b(?:Server|Host|Data Source|Address|Addr)\s*=[^"'\n;]{0,200};(?:[^"'\n;]{0,200};){0,10}?[ \t]*(?:Jet OLEDB:Database[ \t]+)?(?:Password|Pwd)\s*=\s*([^;"'\n]{1,200})/gi;
 // SQL Server's names for this computer: (localdb)\MSSQLLocalDB, (local), "."
@@ -321,15 +324,15 @@ function findSecrets(src, f, out, maskLines) {
     }
     // VB6 builds connection strings in quotes, with the password anywhere in them ("DSN=x;UID=sa;PWD=…", "Provider=…;Password=…;Data Source=…")
     if (f.lang === 'vb6') {
-      // read each run of joined literals as one string (the decoded bodies, one after the other), then keep the 8..600 long ones:
+      // read each run of joined literals as one string (the decoded bodies, one after the other), then keep the 8..VB_CONN_MAX long ones:
       // a short literal like "ok" must not shift the pairing of the quotes after it. A run that is longer than that is read
-      // literal by literal, as a lone literal always was, so chaining a connection string to long text never hides it.
+      // literal by literal, as a lone literal always was, so chaining a connection string to very long text never hides it.
       for (const run of code.matchAll(VB_JOINED)) {
         const lits = [...run[0].matchAll(VB_LITS)].map((lit) => ({ text: lit[0].slice(1, -1).replace(/""/g, '"'), line: at(run.index + lit.index) }));
         const whole = lits.reduce((n, l) => n + l.text.length, 0);
-        for (const parts of whole <= 600 ? [lits] : lits.map((l) => [l])) {
+        for (const parts of whole <= VB_CONN_MAX ? [lits] : lits.map((l) => [l])) {
           const body = parts.map((l) => l.text).join('');
-          if (body.length < 8 || body.length > 600 || !VB_CONN_HINT.test(body)) continue;
+          if (body.length < 8 || body.length > VB_CONN_MAX || !VB_CONN_HINT.test(body)) continue;
           // every password in it (one string can hold two connection strings: "…PWD=a" & _ "…PWD=b")
           for (const m of body.matchAll(VB_CONN_PASSWORD)) {
             const g = m.indices[1] || m.indices[2] || m.indices[3]; // the d flag gives where the value sits

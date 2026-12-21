@@ -716,7 +716,7 @@ test('VB6: joined literals keep every password found, even two in one run, a lon
   const two = 'a = "DSN=a;UID=sa;PWD=Sup3rS3cret!" & _\r\n "DSN=b;UID=sa;PWD=Hunter2xyzzy!"';
   assert.deepEqual(issues(two).map((i) => i.line), [1, 2]);
   assert.ok(!/Sup3r|Hunter2/.test(maskSecrets(two, vb6File)));
-  // a connection string chained to more than 600 characters of other text is read literal by literal, as before
+  // a connection string chained to a long text (once more than the old 600 characters) is found on the line where its password is
   const long = 'a = "' + 'x'.repeat(590) + '" & _\r\n "DSN=a;UID=sa;PWD=Sup3rS3cret!"';
   assert.deepEqual(issues(long).map((i) => i.line), [2]);
   assert.ok(!/Sup3r/.test(maskSecrets(long, vb6File)));
@@ -785,6 +785,30 @@ test('VB6: a line with one hidden value still has its other connection string pa
   const js = { path: 'a.js', lang: 'javascript', category: 'code' };
   const line = 'const password = "Sup3rS3cret!", other = "keep me";';
   assert.equal(maskSecrets(line, js), maskSecrets(maskSecrets(line, js), js));
+});
+
+test('VB6: a connection string over 600 characters is found and hidden, whether one literal or joined', () => {
+  const issues = (src) => findIssues(src, vb6File).filter((i) => i.k === 'secret');
+  const pad = 'a=b;'.repeat(150);
+  for (const src of [
+    `cn = "DSN=orders;UID=sa;${pad}PWD=Sup3rS3cret!"`,
+    `cn = "DSN=orders;UID=sa;" & "${pad}" & "PWD=Sup3rS3cret!"`,
+    `cn = "DSN=orders;UID=sa;" & _\r\n   "${pad}" & _\r\n   "PWD=Sup3rS3cret!"`,
+    `cn = "Provider=SQLOLEDB;" & "${pad}" & "Password=Sup3rS3cret!"`,
+  ]) {
+    assert.equal(issues(src).length, 1, src.slice(0, 50));
+    assert.equal(issues(src)[0].what, 'a database password inside a connection string');
+    assert.ok(!maskSecrets(src, vb6File).includes('Sup3rS3cret'), src.slice(0, 50));
+    assert.ok(!JSON.stringify(issues(src)).includes('Sup3rS3cret'));
+  }
+  assert.equal(issues(`cn = "Server=a;${pad}" & sPwd`).length, 0);
+  assert.equal(issues(`cn = "${pad}PWD=Sup3rS3cret!"`).length, 0); // no connection setting in it
+  // bounded: runs just under the limit (decoded about 19600 and 18000 characters) made of many literals that each hold a password, one literal of that size, and the same shapes just over the limit
+  const t0 = Date.now();
+  const many = (n) => 'cn = "Server=a;" & ' + '"x;PWD=Zq7!mK2x" & '.repeat(n) + '"z"';
+  const one = (n) => 'cn = "Server=a;' + ';PWD=Zq7!mK2x'.repeat(n) + '"';
+  for (const src of [many(1400), one(1500), many(1600), one(1800)]) { findIssues(src, vb6File); maskSecrets(src, vb6File); }
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
 test('VB6: a quoted connection string password with a space is found and hidden', () => {
