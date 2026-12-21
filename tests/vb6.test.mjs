@@ -717,6 +717,20 @@ test('VB6: a .vbg group links to its StartupProject too, once per project, and s
   assert.ok(out.slice(out.indexOf('ENTRYPOINT'), out.indexOf('IMPORT EDGES')).includes('All.vbg'));
 });
 
+test('VB6: a ReDim of an array another module declares still links to that module', () => {
+  const linkOf = (stmts) => linksOf(scanOf({
+    'P.vbp': crlf(['Type=Exe', 'Module=State; State.bas', 'Module=Main; Main.bas', 'Name="App"']),
+    'State.bas': crlf(['Attribute VB_Name = "State"', 'Public Items() As Long']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Sub Go()', ...stmts, 'End Sub']),
+  }));
+  for (const stmt of ['ReDim Items(10)', 'ReDim Preserve Items(10)', 'ReDim State.Items(10)', 'ReDim Preserve State.Items(10)']) {
+    assert.deepEqual(linkOf([`    ${stmt}`]), ['Main.bas -> State.bas'], stmt); // today: no link
+  }
+  // an array the procedure declares itself is its own
+  assert.deepEqual(linkOf(['    Dim Items() As Long', '    ReDim Items(10)']), []);
+  assert.deepEqual(linkOf(['    Static Items() As Long', '    ReDim Items(10)']), []);
+});
+
 // ---------- health ----------
 
 test('VB6: connection string passwords are found; a password built at run time and commented lines are not', () => {

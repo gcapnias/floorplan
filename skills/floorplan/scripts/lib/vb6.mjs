@@ -411,7 +411,7 @@ export function extractVb6(src, filePath) {
     }
     if (depth) {
       if (/^End\s+(?:Sub|Function|Property)\b/i.test(text)) depth = 0;
-      else if ((m = /^(?:Dim|Static|ReDim|Const)\s+(?:Preserve\s+)?(?:Const\s+)?(.*)$/i.exec(text))) for (const v of namesIn(m[1])) declared.add(v.toLowerCase());
+      else if ((m = /^(?:Dim|Static|Const)\s+(?:Const\s+)?(.*)$/i.exec(text))) for (const v of namesIn(m[1])) declared.add(v.toLowerCase());
       continue;
     }
     const def = DECLARE.exec(text) || EVENT.exec(text) || ENUM.exec(text) || TYPE.exec(text);
