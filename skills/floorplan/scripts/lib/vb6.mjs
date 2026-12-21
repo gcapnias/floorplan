@@ -552,13 +552,11 @@ export function vb6Links(files) {
       // `modT.tPoint` is a file's own Public Type or Enum, written with the file's name, and nothing else is read through a qualifier
       for (const [k, line] of v.qtypes) {
         const dot = k.indexOf('.'), q = k.slice(0, dot), m = k.slice(dot + 1);
-        if (scope.project && q === scope.project) {
-          const t = unique(scope.types.get(m));
-          if (t && t.kind !== 'module') hit(t, t.name, line);
-        } else {
-          const t = unique(scope.types.get(q));
-          if (t?.members.has(m)) hit(t, t.name, line);
-        }
+        const own = scope.project && q === scope.project ? unique(scope.types.get(m)) : null;
+        if (own && own.kind !== 'module') { hit(own, own.name, line); continue; }
+        // a project and a file may share a name (`Main`): the member rule still applies when the project has no such class
+        const t = unique(scope.types.get(q));
+        if (t?.members.has(m)) hit(t, t.name, line);
       }
       for (const [l, line] of v.bare) {
         const t = unique(scope.types.get(l));

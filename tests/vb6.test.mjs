@@ -480,6 +480,12 @@ test('VB6: a library-qualified type (As Excel.Application) does not link to a lo
   }));
   assert.deepEqual(modT('Dim p As modT.tPoint'), ['Main.bas -> modT.bas']);
   assert.deepEqual(modT('Dim p As modT.tOther'), []);
+  // a project that shares its name with the file still reads the file's Public Type
+  assert.deepEqual(linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Name="modT"', 'Module=modT; modT.bas', 'Module=Main; Main.bas']),
+    'modT.bas': crlf(['Attribute VB_Name = "modT"', 'Public Type tPoint', 'x As Long', 'End Type']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', 'Public Sub Go()', 'Dim p As modT.tPoint', 'End Sub']),
+  })), ['Main.bas -> modT.bas']);
   // what the file reads: the qualifier is no bare name or type of its own, the whole reference is in qtypes at its line
   const vb6 = extract(['Attribute VB_Name = "C"', 'Dim x As _', '  Lib.CBase', ''].join('\r\n'), 'vb6', 'C.cls').vb6;
   assert.ok(!vb6.types.has('lib') && !vb6.bare.has('lib') && !vb6.qual.has('lib'));
