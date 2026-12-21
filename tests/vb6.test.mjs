@@ -885,7 +885,9 @@ test('VB6: masking hides a password in a commented-out connection string, Health
   }
   assert.equal(maskSecrets(`' cn = ${cn}`, vb6File), `' cn = "«hidden»"`);
   // nothing to hide: returned as it is
-  for (const src of ["' opens the connection to the orders database", `' cn = "DSN=orders;UID=sa;PWD=<password>"`]) assert.equal(maskSecrets(src, vb6File), src);
+  assert.equal(maskSecrets("' opens the connection to the orders database", vb6File), "' opens the connection to the orders database");
+  // masking does not judge the value, so a placeholder is hidden too (Health still does not report it)
+  assert.equal(maskSecrets(`' cn = "DSN=orders;UID=sa;PWD=<password>"`, vb6File), `' cn = "«hidden»"`);
 });
 
 test('VB6: a line with one hidden value still has its other connection string passwords hidden', () => {
