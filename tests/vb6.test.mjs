@@ -770,6 +770,23 @@ test('VB6: masking hides a password in a commented-out connection string, Health
   for (const src of ["' opens the connection to the orders database", `' cn = "DSN=orders;UID=sa;PWD=<password>"`]) assert.equal(maskSecrets(src, vb6File), src);
 });
 
+test('VB6: a line with one hidden value still has its other connection string passwords hidden', () => {
+  const hidden = (src, ...parts) => { const m = maskSecrets(src, vb6File); for (const p of parts) assert.ok(!m.includes(p), `${p} left in ${JSON.stringify(m)}`); return m; };
+  hidden('sPassword = "Sup3rS3cret!" : cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', 'Sup3rS3cret', 'An0therS3cret');
+  hidden('cn = "DSN=orders;UID=sa;PWD=An0therS3cret!" : ApiKey = "abcDEF123456ghiJKL"', 'An0therS3cret');
+  hidden('cn = "DSN=orders;UID=sa;" & _\r\n   "PWD=Sup3rS3cret!" : sPassword = "Zq7!mK2xQw"', 'Sup3rS3cret', 'Zq7!mK2xQw');
+  // a commented-out connection string on a line that already holds a hidden value
+  hidden('sPassword = "Sup3rS3cret!" \' cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', 'Sup3rS3cret', 'An0therS3cret');
+  // stable, and nothing else is touched
+  const once = maskSecrets('sPassword = "Sup3rS3cret!" : cn = "DSN=orders;UID=sa;PWD=An0therS3cret!"', vb6File);
+  assert.equal(maskSecrets(once, vb6File), once);
+  assert.equal(maskSecrets('x = 1 : Call Log("done")', vb6File), 'x = 1 : Call Log("done")');
+  // another language keeps its behavior
+  const js = { path: 'a.js', lang: 'javascript', category: 'code' };
+  const line = 'const password = "Sup3rS3cret!", other = "keep me";';
+  assert.equal(maskSecrets(line, js), maskSecrets(maskSecrets(line, js), js));
+});
+
 test('VB6: a project file is something to run (never "unused"), and a very large VB6 file is flagged', () => {
   assert.ok(findIssues('Type=Exe\r\n', { path: 'App.vbp', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));
   assert.ok(findIssues('Type=Group\r\n', { path: 'All.vbg', lang: 'vb6', category: 'code' }).some((i) => i.k === 'runnable'));

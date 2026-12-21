@@ -417,7 +417,9 @@ export function maskSecrets(src, file) {
   const lines = out.split('\n');
   for (const line of [...flagged.map((x) => x.line), ...more]) {
     const i = line - 1;
-    if (lines[i] == null || lines[i].includes(HIDDEN)) continue;
+    // (another language's line that holds «hidden» is done; a VB6 one may still hold a literal Health flagged, since a hidden
+    // value earlier on the line says nothing about the connection string after it, and hiding a hidden literal again changes nothing)
+    if (lines[i] == null || (where.lang !== 'vb6' && lines[i].includes(HIDDEN))) continue;
     // (a VB6 literal ends at its closing quote even when the password holds an apostrophe, so read VB6 lines by literal)
     const vb = where.lang === 'vb6' ? lines[i].replace(VB_LITS, `"${HIDDEN}"`) : lines[i];
     if (vb !== lines[i]) { lines[i] = vb; continue; }
