@@ -503,6 +503,20 @@ test('VB6: an event, and the parameters of an event or a Declare, are declared n
   assert.deepEqual(vb6.pub, []);
 });
 
+test('VB6: a type character on a procedure name (Render$) does not stop its parameters being declared', () => {
+  const links = (...body) => linksOf(scanOf({
+    'App.vbp': crlf(['Type=Exe', 'Module=Main; Main.bas', 'Module=Ids; Ids.bas']),
+    'Ids.bas': crlf(['Attribute VB_Name = "Ids"', 'Public ID As Long']),
+    'Main.bas': crlf(['Attribute VB_Name = "Main"', ...body]),
+  }));
+  for (const [sig, end] of [['Public Function Render$(ByVal ID As Long)', 'End Function'], ['Public Function Render%(ByVal ID As Long)', 'End Function'], ['Private Function Render#(ByVal ID As Long)', 'End Function'],
+    ['Public Function Render$ (ByVal ID As Long)', 'End Function'], ['Public Property Get Name$(ByVal ID As Long)', 'End Property'], ['Public Function Render(ByVal ID As Long)', 'End Function']]) {
+    assert.deepEqual(links(sig, end), [], sig);
+  }
+  // a use of the module's ID that no parameter shadows still links
+  assert.deepEqual(links('Public Function Render$()', 'x = ID', 'End Function'), ['Main.bas -> Ids.bas']);
+});
+
 test('VB6: one- and two-letter public names link, a Type field is not a use, and a shared short name stays unlinked', () => {
   const app = (extra) => crlf(['Type=Exe', 'Startup="Sub Main"', 'Module=Main; Main.bas', ...extra]);
   const scan = scanOf({

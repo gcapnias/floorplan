@@ -388,7 +388,7 @@ export function extractVb6(src, filePath) {
       if (!priv && kind === 'module') pub.push(m[3]);
       // parameters shadow module names inside the procedure
       const open = text.indexOf('(', m[0].length);
-      if (open >= 0 && /^\s*\(/.test(text.slice(m[0].length, open + 1))) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
+      if (open >= 0 && /^[$%&!#@]?\s*\(/.test(text.slice(m[0].length, open + 1))) for (const p of namesIn(bracketed(text, open))) declared.add(p.toLowerCase());
       declared.add(key);
       depth = 1;
       continue;
